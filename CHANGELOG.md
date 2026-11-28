@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3 — 2026-11-28
+
+- Builds against SDK 0.2: `find_package(infrabot_sdk 0.2)`, and `infrabot.repos` pins SDK 0.2.1. The SDK calls the driver makes are unchanged.
+- Tested on the arm with firmware 0.2.0 (protocol 1.1): `/joint_states` at 1000 Hz, joint trajectories reached within 1 mrad, and a launch on an arm that was already enabled took over from its hold position. Ctrl+C requested a controlled stop and the arm stayed enabled. Taking the telemetry away from the driver made it request a controlled stop too.
+
 ## 0.1.2 — 2026-11-24
 
 - `infrabot.repos` pins SDK 0.1.3. Tested on the arm with firmware 0.1.1: `/joint_states` at 1000 Hz and joint trajectories reached.

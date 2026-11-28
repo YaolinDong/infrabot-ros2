@@ -59,14 +59,14 @@ ros2 action send_goal /joint_trajectory_controller/follow_joint_trajectory contr
 | deactivate, error | Controlled stop. The arm stays enabled and holds |
 | cleanup, shutdown | Disconnects. The controller keeps holding the arm |
 
-The driver never disables the drives. The controller stops the arm if the stream stops for 100 ms or the telemetry goes stale. Gravity compensation, impedance, admittance and the gripper are not exposed yet.
+The driver never disables the drives. The controller stops the arm if the stream stops for 100 ms or the telemetry goes stale. The controller sends telemetry to one receiver per PC, so do not run an SDK example or the Qt panel on this PC while the driver runs: the driver loses its feedback and stops the arm. Gravity compensation, impedance, admittance and the gripper are not exposed yet.
 
 > [!WARNING]
 > Starting the launch file enables the arm. Clear the workspace and wire an independent hardware emergency stop first. Read [SAFETY.md](https://github.com/YaolinDong/infrabot/blob/main/SAFETY.md).
 
 ## Compatibility
 
-Builds against SDK 0.2 (`infrabot.repos` pins 0.2.1, protocol 1.1; it also connects to protocol 1.0 firmware), on ROS 2 Jazzy and Ubuntu 24.04. Last tested on the arm with firmware 0.1.1 and SDK 0.1.3.
+Firmware 0.2.0 and SDK 0.2.1 with protocol 1.1, on ROS 2 Jazzy and Ubuntu 24.04. SDK 0.2 also connects to protocol 1.0 firmware.
 
 [Apache-2.0](LICENSE) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 

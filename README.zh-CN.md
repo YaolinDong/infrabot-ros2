@@ -59,14 +59,14 @@ ros2 action send_goal /joint_trajectory_controller/follow_joint_trajectory contr
 | deactivate、出错 | 受控停止，机械臂保持使能并停在原地 |
 | cleanup、shutdown | 断开连接，控制器继续保持机械臂 |
 
-驱动不会失能驱动器。指令流中断 100 ms 或遥测过期时，控制器会让机械臂停下。重力补偿、阻抗、导纳和夹爪目前还没有接入。
+驱动不会失能驱动器。指令流中断 100 ms 或遥测过期时，控制器会让机械臂停下。控制器只向每台 PC 的一个接收端发送遥测，所以驱动运行时不要在这台 PC 上运行 SDK 示例或 Qt 控制界面：驱动会失去反馈并让机械臂停下。重力补偿、阻抗、导纳和夹爪目前还没有接入。
 
 > [!WARNING]
 > 启动 launch 文件会使能机械臂。请先清空工作范围，并接好独立的硬件急停。请阅读 [SAFETY.md](https://github.com/YaolinDong/infrabot/blob/main/SAFETY.md)。
 
 ## 版本兼容
 
-基于 SDK 0.2 构建（`infrabot.repos` 固定为 0.2.1，协议 1.1，也能连接协议 1.0 的固件），ROS 2 Jazzy，Ubuntu 24.04。最近一次上机测试：固件 0.1.1、SDK 0.1.3。
+固件 0.2.0、SDK 0.2.1，协议 1.1；ROS 2 Jazzy，Ubuntu 24.04。SDK 0.2 也能连接协议 1.0 的固件。
 
 [Apache-2.0](LICENSE) · [更新记录](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md)
 
