@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0 — 2026-11-29
+
+- Add an H7C MoveIt 2 planning group and Gazebo Harmonic simulation using the bringup trajectory controller. Both operate on J1–J7.
+
 ## 0.1.3 — 2026-11-28
 
 - Builds against SDK 0.2: `find_package(infrabot_sdk 0.2)`, and `infrabot.repos` pins SDK 0.2.1. The SDK calls the driver makes are unchanged.
