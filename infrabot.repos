@@ -6,4 +6,4 @@ repositories:
   infrabot-description:
     type: git
     url: https://github.com/YaolinDong/infrabot-description.git
-    version: v0.1.0
+    version: v0.1.1
