@@ -64,6 +64,25 @@ The driver never disables the drives. The controller stops the arm if the stream
 > [!WARNING]
 > Starting the launch file enables the arm. Clear the workspace and wire an independent hardware emergency stop first. Read [SAFETY.md](https://github.com/YaolinDong/infrabot/blob/main/SAFETY.md).
 
+## MoveIt 2
+
+Plan for the seven-joint `arm` group from `base_link` to `Link_flange`. The default OMPL planner uses KDL and sends trajectories to the existing joint trajectory controller. Speed is limited to 3.14 rad/s. The 2.0 rad/s² acceleration limit is a tunable planning default. The gripper has no planning group.
+
+For a mock session, set the local domain in each terminal and launch the following commands in separate terminals.
+
+```bash
+export ROS_DOMAIN_ID=173 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+ros2 launch infrabot_bringup infrabot.launch.py use_mock_hardware:=true launch_rviz:=false
+ros2 launch infrabot_moveit_config move_group.launch.py
+ros2 launch infrabot_moveit_config moveit_rviz.launch.py
+```
+
+The named `ready` state passed mesh collision checking. The all-zero state has contact between Link_2 and Link_7. For planning previews select a valid start such as `ready`; execution also requires the measured start state to match the trajectory. The real-arm launch in **Run** enables drives. Keep hardware and simulation sessions separate.
+
+## Simulation
+
+Launch the fixed-base [Gazebo Harmonic model](infrabot_gazebo/README.md) with `ros2 launch infrabot_gazebo infrabot_gazebo.launch.py headless:=true`. Use it in place of mock bringup. Gazebo runs physics at a nominal 1 ms step and publishes the simulation clock; pass `use_sim_time:=true` to both MoveIt launch files. The full collision meshes are included. Wall-clock rates depend on the host. Gazebo and Isaac use the description package limits (3.14 rad/s and 36/36/25/25/9/9/9 N·m for J1–J7); MoveIt applies its 3.14 rad/s planning limit and the trajectory controller follows the timed commands. Direct trajectory clients must supply appropriately timed goals.
+
 ## Compatibility
 
 Firmware 0.2.0 and SDK 0.2.1 with protocol 1.1, on ROS 2 Jazzy and Ubuntu 24.04. SDK 0.2 also connects to protocol 1.0 firmware.
