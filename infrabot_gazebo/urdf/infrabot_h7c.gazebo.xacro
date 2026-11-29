@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:macro name="h7c_surface" params="link">
+    <gazebo reference="${link}">
+      <mu1>0.2</mu1><mu2>0.2</mu2>
+    </gazebo>
+  </xacro:macro>
+  <xacro:macro name="infrabot_h7c_gazebo">
+    <link name="world"/>
+    <joint name="world_joint" type="fixed"><parent link="world"/><child link="base_link"/></joint>
+    <xacro:h7c_surface link="base_link"/>
+    <xacro:h7c_surface link="Link_1"/>
+    <xacro:h7c_surface link="Link_2"/>
+    <xacro:h7c_surface link="Link_3"/>
+    <xacro:h7c_surface link="Link_4"/>
+    <xacro:h7c_surface link="Link_5"/>
+    <xacro:h7c_surface link="Link_6"/>
+    <xacro:h7c_surface link="Link_7"/>
+    <gazebo>
+      <plugin filename="gz_ros2_control-system" name="gz_ros2_control::GazeboSimROS2ControlPlugin">
+        <parameters>$(find infrabot_bringup)/config/infrabot_controllers.yaml</parameters>
+        <hold_joints>true</hold_joints>
+        <position_proportional_gain>0.1</position_proportional_gain>
+      </plugin>
+    </gazebo>
+  </xacro:macro>
+</robot>
