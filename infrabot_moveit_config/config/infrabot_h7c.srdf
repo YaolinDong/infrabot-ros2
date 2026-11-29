@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<robot name="infrabot_h7c">
+  <virtual_joint name="world_joint" type="fixed" parent_frame="world" child_link="base_link"/>
+  <group name="arm"><chain base_link="base_link" tip_link="Link_flange"/></group>
+  <group name="flange"><link name="Link_flange"/></group>
+  <end_effector name="flange" parent_link="Link_flange" group="flange" parent_group="arm"/>
+  <group_state name="zero" group="arm">
+    <joint name="Joint_1" value="0"/>
+    <joint name="Joint_2" value="0"/>
+    <joint name="Joint_3" value="0"/>
+    <joint name="Joint_4" value="0"/>
+    <joint name="Joint_5" value="0"/>
+    <joint name="Joint_6" value="0"/>
+    <joint name="Joint_7" value="0"/>
+  </group_state>
+  <group_state name="ready" group="arm">
+    <joint name="Joint_1" value="0"/>
+    <joint name="Joint_2" value="0.7"/>
+    <joint name="Joint_3" value="0"/>
+    <joint name="Joint_4" value="0.8"/>
+    <joint name="Joint_5" value="0"/>
+    <joint name="Joint_6" value="0"/>
+    <joint name="Joint_7" value="0"/>
+  </group_state>
+  <disable_collisions link1="base_link" link2="Link_1" reason="Adjacent"/>
+  <disable_collisions link1="Link_1" link2="Link_2" reason="Adjacent"/>
+  <disable_collisions link1="Link_2" link2="Link_3" reason="Adjacent"/>
+  <disable_collisions link1="Link_3" link2="Link_4" reason="Adjacent"/>
+  <disable_collisions link1="Link_4" link2="Link_5" reason="Adjacent"/>
+  <disable_collisions link1="Link_5" link2="Link_6" reason="Adjacent"/>
+  <disable_collisions link1="Link_6" link2="Link_7" reason="Adjacent"/>
+  <disable_collisions link1="Link_7" link2="Link_flange" reason="Adjacent"/>
+</robot>

@@ -1,0 +1,10 @@
+default_velocity_scaling_factor: 0.2
+default_acceleration_scaling_factor: 0.2
+joint_limits:
+  Joint_1: {has_velocity_limits: true, max_velocity: 3.14, has_acceleration_limits: true, max_acceleration: 2.0}
+  Joint_2: {has_velocity_limits: true, max_velocity: 3.14, has_acceleration_limits: true, max_acceleration: 2.0}
+  Joint_3: {has_velocity_limits: true, max_velocity: 3.14, has_acceleration_limits: true, max_acceleration: 2.0}
+  Joint_4: {has_velocity_limits: true, max_velocity: 3.14, has_acceleration_limits: true, max_acceleration: 2.0}
+  Joint_5: {has_velocity_limits: true, max_velocity: 3.14, has_acceleration_limits: true, max_acceleration: 2.0}
+  Joint_6: {has_velocity_limits: true, max_velocity: 3.14, has_acceleration_limits: true, max_acceleration: 2.0}
+  Joint_7: {has_velocity_limits: true, max_velocity: 3.14, has_acceleration_limits: true, max_acceleration: 2.0}
