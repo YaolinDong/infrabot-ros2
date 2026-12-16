@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Yaolin Dong
 #include "infrabot_hardware/infrabot_system.hpp"
+#include "tool_match.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -93,6 +94,28 @@ bool InfrabotSystem::wait_for_telemetry(std::string & error)
   return true;
 }
 
+bool InfrabotSystem::check_tool() const
+{
+  const auto & config = info_.hardware_parameters;
+  const auto fields = config.find("expected_tool");
+  const auto name = config.find("expected_tool_name");
+  if (fields == config.end() && name == config.end()) return true;
+  infrabot::ToolParams tool;
+  std::string error;
+  if (!infrabot::Tool(*robot_).params(tool, error)) {
+    RCLCPP_ERROR(get_logger(), "Cannot verify tool profile: %s", error.c_str());
+    return false;
+  }
+  if (fields == config.end() || name == config.end() ||
+    !matches_tool(name->second, fields->second, tool))
+  {
+    RCLCPP_ERROR(get_logger(), "Active tool %s r%u differs from the planning model. "
+      "Reload the same profile in bringup and MoveIt.", tool.name.c_str(), unsigned(tool.revision));
+    return false;
+  }
+  return true;
+}
+
 InfrabotSystem::CallbackReturn InfrabotSystem::on_configure(const rclcpp_lifecycle::State &)
 {
   robot_ = std::make_unique<infrabot::Robot>(robot_ip_);
@@ -105,6 +128,10 @@ InfrabotSystem::CallbackReturn InfrabotSystem::on_configure(const rclcpp_lifecyc
   const auto info = robot_->info();
   if ((info.capabilities & INFRABOT_CAP_JOINT_RT) == 0) {
     RCLCPP_ERROR(get_logger(), "Firmware %s has no RT joint streaming", info.firmware.c_str());
+    robot_.reset();
+    return CallbackReturn::ERROR;
+  }
+  if (!check_tool()) {
     robot_.reset();
     return CallbackReturn::ERROR;
   }
@@ -138,6 +165,7 @@ InfrabotSystem::CallbackReturn InfrabotSystem::on_activate(const rclcpp_lifecycl
     RCLCPP_ERROR(get_logger(), "Return to IDLE: %s", error.c_str());
     return CallbackReturn::ERROR;
   }
+  if (!check_tool()) return CallbackReturn::ERROR;
   if ((robot_->state().enabled_mask & kArmMask) != kArmMask) {
     RCLCPP_INFO(get_logger(), "Enabling J1-J7");
     if (!robot_->servo_on(infrabot::MotorGroup::Arm, error)) {
@@ -157,6 +185,12 @@ InfrabotSystem::CallbackReturn InfrabotSystem::on_activate(const rclcpp_lifecycl
   options.feedback_timeout_ms = telemetry_timeout_ms_;
   if (!robot_->start_joint_stream(command_, options, error)) {
     RCLCPP_ERROR(get_logger(), "Start the joint stream: %s", error.c_str());
+    halt(true);
+    return CallbackReturn::ERROR;
+  }
+  // RT_JOINT locks the MCU tool. Verify once more while the native stream
+  // holds its entry pose, before accepting ROS trajectory commands.
+  if (!check_tool()) {
     halt(true);
     return CallbackReturn::ERROR;
   }

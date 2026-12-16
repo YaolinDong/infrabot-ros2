@@ -46,6 +46,7 @@ public:
 private:
   CallbackReturn check_info();
   bool wait_for_telemetry(std::string & error);
+  bool check_tool() const;
   void halt(bool wait);
 
   std::string robot_ip_ = "192.168.0.50";

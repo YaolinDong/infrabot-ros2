@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>infrabot_moveit_config</name>
-  <version>0.2.0</version>
+  <version>0.2.1</version>
   <description>Motion planning for the InfraBot H7C bare arm.</description>
   <maintainer email="dong1505lin@gmail.com">YaolinDong</maintainer>
   <license>Apache-2.0</license>

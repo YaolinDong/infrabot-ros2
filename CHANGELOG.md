@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 — Unreleased
+
+- Add an optional tool profile for bringup, MoveIt and RViz. Use an SDK JSON export or read the controller at launch without registering a second telemetry receiver. The seven commanded joints stay unchanged.
+- Publish fixed tool frames through robot_state_publisher, plan to `tool_tcp` and optionally add a measured collision box. The driver verifies the selected profile against the MCU before enabling. Empty `tool_profile` keeps the original bare-arm behavior.
+- Pin SDK v0.2.3 and require the tool API introduced in v0.2.2 at build time. Check both mock launch variants and run the installed `read_tool` against the SDK loopback controller in CI.
+
 ## 0.2.0 — 2026-11-29
 
 - Add an H7C MoveIt 2 planning group and Gazebo Harmonic simulation using the bringup trajectory controller. Both operate on J1–J7.

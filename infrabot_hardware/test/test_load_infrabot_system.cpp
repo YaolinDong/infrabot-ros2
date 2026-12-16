@@ -8,6 +8,38 @@
 
 #include "hardware_interface/resource_manager.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "../src/tool_match.hpp"
+
+TEST(ToolProfile, MatchesRevisionAndGeometry)
+{
+  infrabot::ToolParams p;
+  p.name = "Probe";
+  p.id = 1;
+  p.revision = 3;
+  p.mass_kg = 0.25f;
+  p.tcp_m[2] = .1f;
+  const std::string fields = "1 3 0.25 0 0 0 0 0 0.1 0 0 0";
+  EXPECT_TRUE(infrabot_hardware::matches_tool("Probe", fields, p));
+  EXPECT_FALSE(infrabot_hardware::matches_tool("Flange", fields, p));
+  EXPECT_FALSE(infrabot_hardware::matches_tool("Probe", fields + " 0", p));
+  EXPECT_FALSE(infrabot_hardware::matches_tool("Probe", "1 3", p));
+  EXPECT_FALSE(infrabot_hardware::matches_tool("Probe", "2 3 0.25 0 0 0 0 0 0.1 0 0 0", p));
+  EXPECT_FALSE(infrabot_hardware::matches_tool("Probe", "1 3 0.25 0 0 0 0 0 0.1 0 0 nan", p));
+  p.mass_kg += .01f;
+  EXPECT_FALSE(infrabot_hardware::matches_tool("Probe", fields, p));
+  p.mass_kg = .25f;
+  p.com_m[0] = .05f;
+  EXPECT_FALSE(infrabot_hardware::matches_tool("Probe", fields, p));
+  p.com_m[0] = 0;
+  p.tcp_m[2] = .2f;
+  EXPECT_FALSE(infrabot_hardware::matches_tool("Probe", fields, p));
+  p.tcp_m[2] = .1f;
+  p.revision++;
+  EXPECT_FALSE(infrabot_hardware::matches_tool("Probe", fields, p));
+  p.revision--;
+  p.rpy_rad[2] = 1;
+  EXPECT_FALSE(infrabot_hardware::matches_tool("Probe", fields, p));
+}
 
 namespace
 {
