@@ -16,7 +16,12 @@ find_package(hardware_interface REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
-find_package(infrabot_sdk 0.2 CONFIG REQUIRED)
+# Tool::read_active and the applied profile are part of the build contract.
+find_package(infrabot_sdk 0.2.2 CONFIG REQUIRED)
+
+add_executable(read_tool src/read_tool.cpp)
+target_link_libraries(read_tool PRIVATE infrabot_sdk::infrabot_sdk)
+install(TARGETS read_tool DESTINATION lib/${PROJECT_NAME})
 
 add_library(${PROJECT_NAME} SHARED src/infrabot_system.cpp)
 target_include_directories(${PROJECT_NAME} PUBLIC
@@ -37,7 +42,8 @@ install(TARGETS ${PROJECT_NAME} EXPORT export_${PROJECT_NAME}
 if(BUILD_TESTING)
   find_package(ament_cmake_gmock REQUIRED)
   ament_add_gmock(test_load_infrabot_system test/test_load_infrabot_system.cpp)
-  target_link_libraries(test_load_infrabot_system hardware_interface::hardware_interface rclcpp::rclcpp)
+  target_link_libraries(test_load_infrabot_system hardware_interface::hardware_interface rclcpp::rclcpp
+    infrabot_sdk::infrabot_sdk)
   # The resource manager finds the plugin through the ament index of this build.
   add_dependencies(test_load_infrabot_system ${PROJECT_NAME})
 endif()

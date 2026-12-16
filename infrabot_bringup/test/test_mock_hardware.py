@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Yaolin Dong
 """Bring up the stack on mock hardware and follow a short trajectory."""
+import json
+import math
+from pathlib import Path
 import time
 import unittest
 
@@ -17,19 +20,26 @@ from launch.actions import IncludeLaunchDescription
 from launch_ros.substitutions import FindPackageShare
 from launch.substitutions import PathJoinSubstitution
 from rclpy.action import ActionClient
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import JointState
+from tf2_msgs.msg import TFMessage
 from trajectory_msgs.msg import JointTrajectoryPoint
 
 JOINTS = [f'Joint_{i}' for i in range(1, 8)]
 TARGET = [0.2, 0.5, -0.2, 0.8, 0.1, 0.3, -0.1]
+PROFILE = Path(__file__).resolve().with_name('tool_profile.json')
 
 
 @pytest.mark.launch_test
-def generate_test_description():
+@launch_testing.parametrize('with_tool', [False, True])
+def generate_test_description(with_tool):
+    args = {'use_mock_hardware': 'true', 'launch_rviz': 'false', 'robot_ip': '127.0.0.2'}
+    if with_tool:
+        args['tool_profile'] = str(PROFILE)
     stack = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(PathJoinSubstitution(
             [FindPackageShare('infrabot_bringup'), 'launch', 'infrabot.launch.py'])),
-        launch_arguments={'use_mock_hardware': 'true', 'launch_rviz': 'false'}.items())
+        launch_arguments=args.items())
     return launch.LaunchDescription([stack, launch_testing.actions.ReadyToTest()])
 
 
@@ -66,6 +76,31 @@ class TestMockHardware(unittest.TestCase):
         future = client.call_async(ListHardwareComponents.Request())
         rclpy.spin_until_future_complete(self.node, future, timeout_sec=5.0)
         return {c.plugin_name for c in future.result().component}
+
+    def test_fixed_frames(self, with_tool):
+        frames = {}
+
+        def receive(msg):
+            frames.update({tf.child_frame_id: tf for tf in msg.transforms})
+
+        self.node.create_subscription(
+            TFMessage, '/tf_static', receive,
+            QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        expected = {'Link_flange'}
+        if with_tool:
+            expected.update(('tool_tcp', 'tool_com'))
+        self.assertTrue(self.wait_for(lambda: expected <= frames.keys(), 10.0))
+        if not with_tool:
+            self.assertFalse({'tool_tcp', 'tool_com'} & frames.keys())
+            return
+        profile = json.loads(PROFILE.read_text())
+        for name, field in [('tool_tcp', 'tcp_m'), ('tool_com', 'com_m')]:
+            self.assertEqual(frames[name].header.frame_id, 'Link_flange')
+            t = frames[name].transform.translation
+            for actual, target in zip((t.x, t.y, t.z), profile[field]):
+                self.assertAlmostEqual(actual, target)
+        q = frames['tool_tcp'].transform.rotation
+        self.assertAlmostEqual(2 * q.w * q.z, math.sin(profile['rpy_rad'][2]))
 
     def test_controllers_and_trajectory(self):
         # Refuse to send a goal unless the controller manager we reached runs mock hardware.

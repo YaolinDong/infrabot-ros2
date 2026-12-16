@@ -11,9 +11,10 @@ jobs:
     runs-on: ubuntu-24.04
     container: ros:jazzy-ros-base
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: src/infrabot-ros2
+          persist-credentials: false
       - name: Dependencies
         shell: bash
         run: |
@@ -32,5 +33,12 @@ jobs:
         run: |
           source /opt/ros/jazzy/setup.bash
           source install/setup.bash
-          colcon test --packages-select infrabot_hardware infrabot_bringup infrabot_moveit_config infrabot_gazebo
+          colcon test --packages-select infrabot_hardware infrabot_bringup infrabot_moveit_config infrabot_gazebo \
+            --return-code-on-test-failure || { colcon test-result --verbose; exit 1; }
           colcon test-result --verbose
+      - name: Check the installed tool reader against the pinned SDK on loopback
+        shell: bash
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source install/setup.bash
+          python3 -B src/infrabot-ros2/tools/check_tool_sync.py src/infrabot-sdk

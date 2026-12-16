@@ -7,7 +7,9 @@ ROS 2 Jazzy driver for the InfraBot H7C seven-axis arm. It is a ros2_control har
 | Package | Contents |
 |---|---|
 | `infrabot_hardware` | `infrabot_hardware/InfrabotSystem`: J1–J7 position commands; position, velocity and effort states |
-| `infrabot_bringup` | URDF with ros2_control, controller configuration, `infrabot.launch.py` |
+| `infrabot_bringup` | URDF with ros2_control, controller configuration and optional tool profiles |
+| `infrabot_moveit_config` | MoveIt 2 and RViz with a flange or tool TCP planning tip |
+| `infrabot_gazebo` | Gazebo Harmonic simulation of the bare arm |
 
 The robot model comes from [infrabot_description](https://github.com/YaolinDong/infrabot-description).
 
@@ -15,6 +17,7 @@ The robot model comes from [infrabot_description](https://github.com/YaolinDong/
 
 ```bash
 sudo apt install python3-vcstool python3-colcon-common-extensions python3-rosdep libssl-dev
+source /opt/ros/jazzy/setup.bash
 mkdir -p ~/infrabot_ws/src && cd ~/infrabot_ws/src
 git clone https://github.com/YaolinDong/infrabot-ros2.git
 vcs import . < infrabot-ros2/infrabot.repos
@@ -24,7 +27,7 @@ colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release -DINFRABOT_BUILD_GUI=OFF
 source install/setup.bash
 ```
 
-Build outside a conda environment so that colcon uses the system Python.
+Build outside a conda environment so that colcon uses the system Python. `infrabot.repos` pins the [C++ SDK v0.2.3](https://github.com/YaolinDong/infrabot-sdk/releases/tag/v0.2.3) and [description v0.1.1](https://github.com/YaolinDong/infrabot-description/tree/v0.1.1). Compilation requires the tool API introduced in SDK 0.2.2. In an existing workspace, check the revision of `src/infrabot-sdk` and rebuild the driver against the new C++ SDK. Updating the pip package alone leaves the linked driver unchanged.
 
 ## Run
 
@@ -59,14 +62,14 @@ ros2 action send_goal /joint_trajectory_controller/follow_joint_trajectory contr
 | deactivate, error | Controlled stop. The arm stays enabled and holds |
 | cleanup, shutdown | Disconnects. The controller keeps holding the arm |
 
-The driver never disables the drives. The controller stops the arm if the stream stops for 100 ms or the telemetry goes stale. The controller sends telemetry to one receiver per PC, so do not run an SDK example or the Qt panel on this PC while the driver runs: the driver loses its feedback and stops the arm. Gravity compensation, impedance, admittance and the gripper are not exposed yet.
+The driver never disables the drives. The controller stops the arm if the stream stops for 100 ms or telemetry goes stale. There is one telemetry receiver per PC. While the driver runs, keep the Qt panel and other programs calling `Robot.connect()` closed on this PC. The `read_tool` command below and SDK example 18 query the tool without taking over telemetry. Gravity compensation, impedance, admittance and gripper control are not exposed through ROS 2.
 
 > [!WARNING]
 > Starting the launch file enables the arm. Clear the workspace and wire an independent hardware emergency stop first. Read [SAFETY.md](https://github.com/YaolinDong/infrabot/blob/main/SAFETY.md).
 
 ## MoveIt 2
 
-Plan for the seven-joint `arm` group from `base_link` to `Link_flange`. The default OMPL planner uses KDL and sends trajectories to the existing joint trajectory controller. Speed is limited to 3.14 rad/s. The 2.0 rad/s² acceleration limit is a tunable planning default. The gripper has no planning group.
+The seven-joint `arm` group plans from `base_link` to `Link_flange` by default. With an [optional tool profile](#optional-tool-profile), the tip becomes `tool_tcp`. The default OMPL planner uses KDL and sends trajectories to the existing joint trajectory controller. Speed is limited to 3.14 rad/s. The 2.0 rad/s² acceleration limit is a tunable planning default. The gripper has no planning group.
 
 For a mock session, set the local domain in each terminal and launch the following commands in separate terminals.
 
@@ -83,9 +86,41 @@ The named `ready` state passed mesh collision checking. The all-zero state has c
 
 Launch the fixed-base [Gazebo Harmonic model](infrabot_gazebo/README.md) with `ros2 launch infrabot_gazebo infrabot_gazebo.launch.py headless:=true`. Use it in place of mock bringup. Gazebo runs physics at a nominal 1 ms step and publishes the simulation clock; pass `use_sim_time:=true` to both MoveIt launch files. The full collision meshes are included. Wall-clock rates depend on the host. Gazebo and Isaac use the description package limits (3.14 rad/s and 36/36/25/25/9/9/9 N·m for J1–J7); MoveIt applies its 3.14 rad/s planning limit and the trajectory controller follows the timed commands. Direct trajectory clients must supply appropriately timed goals.
 
+## Optional tool profile
+
+The default model ends at `Link_flange`. For a calibrated TCP, pass the **same** `tool_profile` to bringup, move_group and MoveIt RViz. A fixed joint from `Link_flange` to `tool_tcp` supplies the planning tip and TF. A tool with positive mass also gets a `tool_com` frame. J1–J7 remain the only commanded joints.
+
+Use [firmware v0.3.1](https://github.com/YaolinDong/infrabot-firmware/releases/tag/v0.3.1) with SDK v0.2.3. Identify the payload and calibrate TCP position and orientation on the controller, then save and activate the profile. Queries return the applied revision. Drafts and saved edits stay separate until applied.
+
+| `tool_profile` | Behavior |
+|---|---|
+| Omitted | Keep the bare arm and skip tool queries and matching. Planning still ends at the flange even if a tool is active on the MCU |
+| Path to a JSON file | Mock hardware and offline planning read the file. Hardware bringup checks it against the controller before starting |
+| `controller` | Read the applied profile from `robot_ip`. Mock bringup and MoveIt with `use_sim_time:=true` reject this option |
+
+For a first mock session without a board, use the [test profile](infrabot_bringup/test/tool_profile.json). Replace `$HOME/h7c-tool.json` in all three launch commands below with `$HOME/infrabot_ws/src/infrabot-ros2/infrabot_bringup/test/tool_profile.json`. Use that example only with mock hardware.
+
+With the board connected and the ROS workspace sourced, the following read-only query creates a snapshot without registering for telemetry. Use an unused file name and check that the command succeeds before using its output.
+
+```bash
+(set -C && ros2 run infrabot_hardware read_tool 192.168.0.50 > "$HOME/h7c-tool.json")
+```
+
+Alternatively use [SDK example 18](https://github.com/YaolinDong/infrabot-sdk/blob/v0.2.3/docs/tools.md) to export the same JSON with `python examples/python/18_tool_info.py --ip 192.168.0.50 --export "$HOME/h7c-tool.json"` in the SDK checkout. For offline planning use a local file. Run the following launches in separate terminals with the same isolated ROS domain.
+
+```bash
+ros2 launch infrabot_bringup infrabot.launch.py use_mock_hardware:=true launch_rviz:=false tool_profile:="$HOME/h7c-tool.json"
+ros2 launch infrabot_moveit_config move_group.launch.py tool_profile:="$HOME/h7c-tool.json"
+ros2 launch infrabot_moveit_config moveit_rviz.launch.py tool_profile:="$HOME/h7c-tool.json"
+```
+
+When using `tool_profile:=controller` on hardware, pass the same `robot_ip` to all three launch files. Each process takes its own snapshot. The driver verifies the name, slot, revision, mass, center of mass and TCP during configuration and activation. A missing reply or mismatch blocks startup. **Hardware launch enables the arm.** Stop motion before changing tools, then restart bringup, MoveIt and RViz together. Queries run outside the 1 kHz loop.
+
+**TCP and mass do not describe collision geometry.** To model a tool as a box, add a `collision_box` object to the JSON file. Set `size_m`, `center_m` and `rpy_rad` to three-element arrays measured in the flange frame. The box is added to the flange for visualization and collision checking. No box is added automatically. This option does not update a Gazebo or Isaac physics model.
+
 ## Compatibility
 
-Firmware 0.2.0 and SDK 0.2.1 with protocol 1.1, on ROS 2 Jazzy and Ubuntu 24.04. SDK 0.2 also connects to protocol 1.0 firmware.
+The previous bare-arm hardware test used firmware 0.2.0, SDK 0.2.1 and protocol 1.1 on ROS 2 Jazzy and Ubuntu 24.04. The joint driver uses RT_JOINT. The optional MCU tool query requires protocol 1.2 with `INFRABOT_CAP_TOOL`. Firmware 0.3.0 cannot report the active tool.
 
 [Apache-2.0](LICENSE) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 

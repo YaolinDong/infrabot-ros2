@@ -40,6 +40,24 @@ def test_semantic_model():
     assert set(load(CONFIG/'kinematics.yaml')) == {g.get('name') for g in srdf.findall('group')}
 
 
+def test_optional_tcp_tip():
+    from moveit_configs_utils import MoveItConfigsBuilder
+    from infrabot_bringup.tool_model import apply_moveit_tool
+    config = (MoveItConfigsBuilder('infrabot_h7c', package_name='infrabot_moveit_config')
+              .planning_pipelines(pipelines=['ompl']).to_moveit_configs())
+    desc = config.robot_description['robot_description']
+    apply_moveit_tool(config, None)
+    assert config.robot_description['robot_description'] == desc
+    apply_moveit_tool(config, dict(id=1, name='Probe', revision=3, mass_kg=.25,
+                                  com_m=[0, 0, .02], tcp_m=[0, 0, .1], rpy_rad=[0, 0, .3]))
+    srdf = ET.fromstring(config.robot_description_semantic['robot_description_semantic'])
+    urdf = ET.fromstring(config.robot_description['robot_description'])
+    assert len(urdf.findall("joint[@type='revolute']")) == 7
+    assert srdf.find("group[@name='arm']/chain").get('tip_link') == 'tool_tcp'
+    assert srdf.find('end_effector').get('parent_link') == 'tool_tcp'
+    assert urdf.find("joint[@name='tool_tcp_joint']/child").get('link') == 'tool_tcp'
+
+
 def test_limits_and_controllers():
     urdf = ET.parse(share('infrabot_description')/'urdf/infrabot_h7c.urdf')
     limits = load(CONFIG/'joint_limits.yaml')['joint_limits']
