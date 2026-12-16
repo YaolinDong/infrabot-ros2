@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.1 — Unreleased
+## 0.2.1 — 2026-12-16
 
 - Add an optional tool profile for bringup, MoveIt and RViz. Use an SDK JSON export or read the controller at launch without registering a second telemetry receiver. The seven commanded joints stay unchanged.
 - Publish fixed tool frames through robot_state_publisher, plan to `tool_tcp` and optionally add a measured collision box. The driver verifies the selected profile against the MCU before enabling. Empty `tool_profile` keeps the original bare-arm behavior.
