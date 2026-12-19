@@ -11,13 +11,18 @@
 
   <buildtool_depend>ament_cmake</buildtool_depend>
   <depend>hardware_interface</depend>
+  <depend>kdl_parser</depend>
+  <depend>orocos_kdl_vendor</depend>
   <depend>pluginlib</depend>
   <depend>rclcpp</depend>
   <depend>rclcpp_lifecycle</depend>
+  <depend>std_srvs</depend>
+  <depend>urdf</depend>
   <!-- Built from source in the workspace (infrabot.repos); not a rosdep key. -->
   <depend version_gte="0.2.2">infrabot_sdk</depend>
 
   <test_depend>ament_cmake_gmock</test_depend>
+  <test_depend>infrabot_description</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

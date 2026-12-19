@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# Real H7C only. Position tolerances are radians in encoder coordinates.
+joint_trajectory_controller:
+  ros__parameters:
+    interpolate_from_desired_state: true
+    set_last_command_interface_value_as_state_on_activation: true
+    constraints:
+      Joint_1: {trajectory: 0.012, goal: 0.009}
+      Joint_2: {trajectory: 0.012, goal: 0.009}
+      Joint_3: {trajectory: 0.012, goal: 0.009}
+      Joint_4: {trajectory: 0.012, goal: 0.009}
+      Joint_5: {trajectory: 0.012, goal: 0.009}
+      Joint_6: {trajectory: 0.012, goal: 0.009}
+      Joint_7: {trajectory: 0.012, goal: 0.009}

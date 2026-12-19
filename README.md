@@ -37,13 +37,13 @@ Without hardware:
 ros2 launch infrabot_bringup infrabot.launch.py use_mock_hardware:=true
 ```
 
-With the arm:
+Check the [hardware precautions](#behaviour-on-the-arm) before starting the bare arm.
 
 ```bash
 ros2 launch infrabot_bringup infrabot.launch.py robot_ip:=192.168.0.50
 ```
 
-Move with the trajectory controller:
+Try a trajectory in the mock session above. This example uses an absolute seven-joint goal.
 
 ```bash
 ros2 action send_goal /joint_trajectory_controller/follow_joint_trajectory control_msgs/action/FollowJointTrajectory \
@@ -58,14 +58,30 @@ ros2 action send_goal /joint_trajectory_controller/follow_joint_trajectory contr
 | Hardware state | What the driver does |
 |---|---|
 | configure | Connects, waits for telemetry and selects the MIT drive profile |
-| activate | **Enables J1–J7**, enters RT_JOINT and streams from the current hold position |
+| activate | **Enables J1–J7**, verifies a stationary IDLE hold, enters RT_JOINT and streams from the MCU hold |
 | deactivate, error | Controlled stop. The arm stays enabled and holds |
 | cleanup, shutdown | Disconnects. The controller keeps holding the arm |
 
-The driver never disables the drives. The controller stops the arm if the stream stops for 100 ms or telemetry goes stale. There is one telemetry receiver per PC. While the driver runs, keep the Qt panel and other programs calling `Robot.connect()` closed on this PC. The `read_tool` command below and SDK example 18 query the tool without taking over telemetry. Gravity compensation, impedance, admittance and gripper control are not exposed through ROS 2.
+The driver never disables the drives. The controller stops the arm if the stream stops for 100 ms or telemetry goes stale. There is one telemetry receiver per PC. While the driver runs, keep the Qt panel and other programs calling `Robot.connect()` closed on this PC. The `read_tool` command below and SDK example 18 query the tool without taking over telemetry. The MCU's hand-guiding, impedance, admittance and gripper modes remain separate.
 
 > [!WARNING]
 > Starting the launch file enables the arm. Clear the workspace and wire an independent hardware emergency stop first. Read [SAFETY.md](https://github.com/YaolinDong/infrabot/blob/main/SAFETY.md).
+
+### Position commands under load
+
+Rebuild `infrabot_hardware` and `infrabot_bringup` together. The real driver requires calibrated zeros, telemetry v3 and MCU hold readback. Return to IDLE before activation. The driver checks for 40 ms of stationary feedback from all seven drives with zero velocity and torque feed-forward. An activation failure can leave the arm enabled.
+
+Use measured joint angles for planning and for both position controllers. The driver captures the measured pose `q0` and the MCU's holding command `h0` once at activation. For a desired pose `q`, the MIT position target is `h0 + (q - q0) + (G(q) - G(q0)) / Kp`. The model uses the upright H7C, its identified spring terms and the selected tool's mass and flange-relative CoM. Torque feed-forward stays zero. Keep the load unchanged. A mechanical rest bearing part of the weight can invalidate the initial support estimate.
+
+The [hardware trajectory defaults](infrabot_bringup/config/hardware_trajectory.yaml) check every encoder against the geometric trajectory within 0.012 rad along the path and 0.009 rad at the goal, with 0.5 s to settle. Check the action result. A large tracking error aborts the goal. A supported target outside the joint limits, excessive support or a discontinuous command causes a driver error and controlled stop. Stream continuous references to the forward controller. Mock, Gazebo and Isaac keep their own behavior.
+
+### Experimental lift from a rest (H7C test fixture only)
+
+The default driver does **not** transfer weight from a rest. `enable_lift_preparation:=true` is a separate, single-use hardware test for a verified upright H7C, an empty calibrated gripper with a checked collision box, and a stationary folded pose. Use only the trajectory controller and an isolated ROS domain. It was bench-tested on the arm on 2026-12-19 (load transfer, lift and a J7 round trip); it is a test fixture, not a safety-rated interlock.
+
+With that driver and `move_group` using the same profile, `ros2 run infrabot_moveit_config prepare_lift --robot-ip <IP> --tool-profile <JSON>` checks the current pose and previews 56 samples. Without `--execute` it never requests load transfer or a trajectory. The driver itself enables the arm. With `--execute`, the client asks for `LIFT`, checks the scene and start again, and supervises a gradual J2/J4/J7 support adjustment before asking J2 and J4 to each advance 0.110 rad in 14 s. It does not rotate the wrist or return automatically. The client records the preview and feedback under `lift-logs/` unless `--log-dir` is provided.
+
+The support ramp can move the arm even before the trajectory. A collision box, joint torques and calculated tool height do not prove clearance or release from the rest. Check the actual fixture, tool, cables and fall protection, keep everyone outside the workspace and have an independent emergency stop available. Do not push an enabled arm. On a fault, verify the stop and investigate before any restart; the drives may still be enabled. The ROS supervision service is not a safety-rated interlock.
 
 ## MoveIt 2
 
@@ -94,7 +110,7 @@ Use [firmware v0.3.1](https://github.com/YaolinDong/infrabot-firmware/releases/t
 
 | `tool_profile` | Behavior |
 |---|---|
-| Omitted | Keep the bare arm and skip tool queries and matching. Planning still ends at the flange even if a tool is active on the MCU |
+| Omitted | Use the bare arm for planning and gravity changes. Skip tool queries even if a tool is active on the MCU |
 | Path to a JSON file | Mock hardware and offline planning read the file. Hardware bringup checks it against the controller before starting |
 | `controller` | Read the applied profile from `robot_ip`. Mock bringup and MoveIt with `use_sim_time:=true` reject this option |
 

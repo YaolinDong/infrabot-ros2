@@ -37,13 +37,13 @@ source install/setup.bash
 ros2 launch infrabot_bringup infrabot.launch.py use_mock_hardware:=true
 ```
 
-连接机械臂：
+连接裸臂前，先核对下文的[实机注意事项](#在机械臂上的行为)。
 
 ```bash
 ros2 launch infrabot_bringup infrabot.launch.py robot_ip:=192.168.0.50
 ```
 
-用轨迹控制器运动：
+在上面的 mock 环境中测试轨迹。这个示例会给七个关节下发绝对位置目标。
 
 ```bash
 ros2 action send_goal /joint_trajectory_controller/follow_joint_trajectory control_msgs/action/FollowJointTrajectory \
@@ -58,14 +58,30 @@ ros2 action send_goal /joint_trajectory_controller/follow_joint_trajectory contr
 | 硬件状态 | 驱动做什么 |
 |---|---|
 | configure | 连接控制器，等待遥测，选择 MIT 驱动模式 |
-| activate | **使能 J1–J7**，进入 RT_JOINT，从当前保持位置开始发指令 |
+| activate | **使能 J1–J7**，确认在 IDLE 静止保持，进入 RT_JOINT，从 MCU 保持指令开始发送 |
 | deactivate、出错 | 受控停止，机械臂保持使能并停在原地 |
 | cleanup、shutdown | 断开连接，控制器继续保持机械臂 |
 
-驱动不会主动失能驱动器。指令流中断 100 ms 或遥测过期时，控制器会让机械臂停下。每台 PC 只有一个遥测接收端。运行驱动时，不要在同一台电脑上使用 Qt 控制界面或另一个调用 `Robot.connect()` 的程序。下文的 `read_tool` 和 SDK 示例 18 仅查询工具，不接管遥测。重力补偿、阻抗、导纳和夹爪控制暂未接入 ROS 2。
+驱动不会主动失能驱动器。指令流中断 100 ms 或遥测过期时，控制器会让机械臂停下。每台 PC 只有一个遥测接收端。运行驱动时，不要在同一台电脑上使用 Qt 控制界面或另一个调用 `Robot.connect()` 的程序。下文的 `read_tool` 和 SDK 示例 18 仅查询工具，不接管遥测。MCU 的手拖、阻抗、导纳和夹爪控制仍独立于 ROS 2。
 
 > [!WARNING]
 > 启动 launch 文件会使能机械臂。请先清空工作范围，并接好独立的硬件急停。请阅读 [SAFETY.md](https://github.com/YaolinDong/infrabot/blob/main/SAFETY.md)。
+
+### 带载时的位置指令
+
+请一起重新编译 `infrabot_hardware` 和 `infrabot_bringup`。实机需要有效的关节零位、v3 遥测和 MCU 保持指令回读。激活前先回到 IDLE。驱动会检查七轴反馈是否持续更新、静止保持是否满 40 ms、速度和力矩前馈是否为零。激活失败后机械臂仍可能处于使能状态。
+
+规划和两个位置控制器都使用实测关节角。驱动在激活时记录一次实测姿态 `q0` 和保持指令 `h0`。给定目标 `q`，发往 MIT 电机的位置指令为 `h0 + (q - q0) + (G(q) - G(q0)) / Kp`。模型按底座水平正装的 H7C 计算，包含辨识得到的关节弹性项，以及所选工具的质量和相对法兰的质心。力矩前馈保持为零。运行中应保持负载不变。若支架分担了重量，初始保持指令可能无法反映实际承重。
+
+[实机轨迹配置](infrabot_bringup/config/hardware_trajectory.yaml)默认逐轴比较规划角度和编码器反馈，路径容差为 0.012 rad，终点容差为 0.009 rad，允许 0.5 s 稳定时间。请检查动作返回结果。跟踪超差时会中止目标。补偿后的位置越限、所需支撑过大或指令突跳会触发驱动报错和受控停止。使用位置直通控制器时也需连续发送目标。mock、Gazebo 和 Isaac 沿用各自的配置。
+
+### 从支架抬起（仅限 H7C 专用试验）
+
+普通驱动**不会**接管支架承重。`enable_lift_preparation:=true` 是独立的单次实机试验模式，仅限底座水平正装、折叠静止的 H7C，夹爪空载，工具参数已标定，碰撞盒已核对。仅使用轨迹控制器和独立 ROS 域。2026-12-19 已在实机上完成台架测试（承重过渡、抬升和一次 J7 往返）；它只是台架试验，不是安全联锁。
+
+驱动和 `move_group` 使用同一工具档案时，`ros2 run infrabot_moveit_config prepare_lift --robot-ip <IP> --tool-profile <JSON>` 核对姿态并采样 56 个点预览。不带 `--execute` 不会请求承重或发送轨迹，驱动本身仍会使能。带 `--execute` 时，须输入 `LIFT`，程序复核场景和起点后，先用约 8 秒逐步补足 J2、J4、J7 的承重，再让 J2、J4 在 14 秒内各增加 0.110 rad。不会自动转腕或回零。预览和反馈默认保存在 `lift-logs/`，可用 `--log-dir` 指定目录。
+
+承重过渡本身就可能引起运动。碰撞盒、关节力矩和计算出的高度都不能证明腕部已经离架。先核实支架不会夹持或勾住，检查工具、线缆、独立防坠措施与硬件急停，所有人员退出臂展。不要手扶带力机械臂。遇到异常先现场核实停止状态、查明原因，不要直接重试；驱动可能仍带力。ROS 监督服务不能替代硬件安全措施。
 
 ## MoveIt 2
 
@@ -94,7 +110,7 @@ ros2 launch infrabot_moveit_config moveit_rviz.launch.py
 
 | `tool_profile` | 使用方式 |
 |---|---|
-| 省略 | 沿用裸臂模型，跳过工具查询和比对。即使 MCU 启用了工具，规划末端也仍是法兰 |
+| 省略 | 规划和重力变化计算都使用裸臂模型。即使 MCU 启用了工具，也会跳过工具查询和比对 |
 | JSON 路径 | mock 和离线规划从文件加载。实机 bringup 会在启动前向控制器核对该文件 |
 | `controller` | 通过 `robot_ip` 查询当前工具。mock 启动和 `use_sim_time:=true` 的 MoveIt 启动拒绝此选项 |
 
