@@ -31,7 +31,7 @@ infrabot::RobotState idle()
   s.mode = infrabot::Mode::Idle;
   s.operational_status = infrabot::OperationalStatus::IdleHold;
   s.telemetry_age_ms = 0;
-  s.zero_valid = s.profile_ready = s.joints.has_command = true;
+  s.enabled = s.zero_valid = s.profile_ready = s.joints.has_command = true;
   s.enabled_mask = INFRABOT_ARM_MASK;
   for (std::size_t i = 0; i < kMeasured.size(); ++i) {
     s.joints.position[i] = static_cast<float>(kMeasured[i]);
@@ -41,6 +41,57 @@ infrabot::RobotState idle()
     s.joints.motor_flags[i] = INFRABOT_MOTOR_ENABLED;
   }
   return s;
+}
+
+TEST(HoldWindow, StopNeedsNewStationaryEnabledIdleTelemetryFromTheSameController)
+{
+  using infrabot_hardware::confirmed_stop_hold;
+  auto before = idle();
+  auto after = idle();
+  after.safety.valid = true;
+  after.joints.feedback_count.fill(1);
+  EXPECT_FALSE(confirmed_stop_hold(before, after, 100));
+  after.joints.timestamp_us = 1000;
+  ASSERT_TRUE(confirmed_stop_hold(before, after, 100));
+  auto bad = after;
+  ++bad.telemetry_epoch;
+  EXPECT_FALSE(confirmed_stop_hold(before, bad, 100));
+  bad = after;
+  bad.telemetry_age_ms = 101;
+  EXPECT_FALSE(confirmed_stop_hold(before, bad, 100));
+  bad = after;
+  bad.enabled_mask = 0;
+  EXPECT_FALSE(confirmed_stop_hold(before, bad, 100));
+  bad = after;
+  bad.enabled = false;
+  EXPECT_FALSE(confirmed_stop_hold(before, bad, 100));
+  bad = after;
+  bad.safety.stop_phase = infrabot::StopPhase::Holding;
+  EXPECT_FALSE(confirmed_stop_hold(before, bad, 100));
+  bad = after;
+  bad.safety.stop_phase = infrabot::StopPhase::Braking;
+  EXPECT_FALSE(confirmed_stop_hold(before, bad, 100));
+  bad = after;
+  bad.joints.velocity[3] = .056f;
+  EXPECT_FALSE(confirmed_stop_hold(before, bad, 100));
+  bad = after;
+  bad.operational_status = infrabot::OperationalStatus::Stopping;
+  EXPECT_FALSE(confirmed_stop_hold(before, bad, 100));
+}
+
+TEST(HoldWindow, StopRequiresEveryArmDriveToReplyAfterIdleEvenWithLiveTelemetry)
+{
+  const auto stopped = idle();
+  auto after = stopped;
+  after.safety.valid = true;
+  after.joints.timestamp_us += 1000;
+  for (std::size_t i = 0; i < INFRABOT_ARM_AXES; ++i) {
+    EXPECT_FALSE(infrabot_hardware::confirmed_stop_hold(stopped, after, 100)) << i;
+    ++after.joints.feedback_count[i];
+    after.joints.timestamp_us += 1000;
+  }
+  // J8 is not an arm axis and can remain off.
+  EXPECT_TRUE(infrabot_hardware::confirmed_stop_hold(stopped, after, 100));
 }
 
 TEST(HoldWindow, RequiresFreshFeedbackFromEveryArmJointEvenWithLiveTelemetry)

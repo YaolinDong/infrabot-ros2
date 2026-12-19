@@ -41,14 +41,16 @@ constexpr Positions kHigh = {0.18, 0.06, 0.06, 0.09, 0.10, 0.10, 0.10};
 // integrated.
 constexpr Positions kLiftFriction = {0, 0, 0, 1.10, 0, 0, 0};  // N m, upward
 constexpr int64_t kFrictionRampUs = 2000000;
-constexpr Positions kEffortLimit = {1.5, 5.8, 1.4, 9.5, 0.8, 0.8, 1.35};
+constexpr Positions kEffortLimit = {1.5, 5.8, 1.4, 7.5, 0.8, 0.8, 1.35};
+constexpr double kJ4BreakawayLimit = 9.5;  // only during the commanded lift
 constexpr Positions kMaxIncrease = {0, 0.018, 0, 0.046, 0, 0, 0.035};
 constexpr Positions kEffortError = {0, 1.0, 0, 1.0, 0, 0, 0.23};
 // A compliant stand or folded stop only unloads by extending, so a supported
 // axis rises while the support ramps (recorded: J4 16 mrad, J7 5 mrad from a
-// seated start on 2026-12-19, and J7 8 mrad from a lower seated start the same
-// evening). The measured rise is carried into the lift tolerance.
-constexpr Positions kRise = {0, 0.010, 0, 0.020, 0, 0, 0.012};
+// seated start on 2026-12-19, J7 8 mrad from a lower seated start the same
+// evening, and J6 4 mrad on 2026-12-20 with the wrist resting on the stand).
+// The measured rise is carried into the lift tolerance.
+constexpr Positions kRise = {0, 0.010, 0, 0.020, 0, 0.007, 0.012};
 // Static friction can rest a joint the lift does not drive off its reference
 // while the arm moves. Recorded after one lift: J5 -4 mrad (0.16 N m at kp 40),
 // J6 -1 mrad, J7 +4 mrad (0.12 N m at kp 30). The limits are at least 0.25 N m
@@ -100,6 +102,11 @@ void LiftPreparation::cancel()
   heartbeat_us_.store(-1);
 }
 
+void LiftPreparation::abort(const char * reason)
+{
+  if (phase() != Phase::Failed) fail("%s", reason);
+}
+
 bool LiftPreparation::heartbeat(bool enable, int64_t now, std::string & status)
 {
   if (!enable) cancel();
@@ -114,12 +121,12 @@ bool LiftPreparation::heartbeat(bool enable, int64_t now, std::string & status)
     if (heartbeat_us_.compare_exchange_weak(stamp, now)) break;
   }
   const auto p = phase();
-  if (heartbeat_us_.load() < 0) {
-    status = "cancelled";
-    return false;
-  }
   if (p == Phase::Failed) {
     status = failure_;
+    return false;
+  }
+  if (heartbeat_us_.load() < 0) {
+    status = "cancelled";
     return false;
   }
   status = kNames[static_cast<unsigned>(p)];
@@ -152,7 +159,11 @@ const char * LiftPreparation::update(
     }
     return nullptr;
   }
-  if (pulse < 0 || now - pulse > kLeaseUs) {
+  if (pulse < 0) {
+    return fail("lift supervision interrupted: cancelled or expired (phase %s)",
+      kNames[static_cast<unsigned>(p)]);
+  }
+  if (now - pulse > kLeaseUs) {
     return fail("lift supervision interrupted: lease %lld ms old (phase %s)",
       static_cast<long long>((now - pulse) / 1000), kNames[static_cast<unsigned>(p)]);
   }
@@ -191,25 +202,24 @@ const char * LiftPreparation::update(
       return fail("Joint_%u non-finite feedback or command during %s (support %u%%)",
         joint, phase, support);
     }
-    if (std::abs(j.torque[i]) > kEffortLimit[i]) {
+    const double effort_limit = moving && i == 3 ? kJ4BreakawayLimit : kEffortLimit[i];
+    if (std::abs(j.torque[i]) > effort_limit) {
       return fail("Joint_%u torque %.2f N m > %.2f N m limit during %s (support %u%%, feedback %u ms)",
-        joint, static_cast<double>(j.torque[i]), kEffortLimit[i], phase, support,
+        joint, static_cast<double>(j.torque[i]), effort_limit, phase, support,
         static_cast<unsigned>(j.feedback_age_ms[i]));
     }
     if (j.feedback_age_ms[i] > 20) {
       return fail("Joint_%u feedback age %u ms > 20 ms during %s (support %u%%)",
         joint, static_cast<unsigned>(j.feedback_age_ms[i]), phase, support);
     }
-    // Loading and settling can see a short support-release transient above the
-    // 0.05 rad/s quiet limit; the ramp pauses and the transient must settle
-    // (kFastUs) while the position bound still applies. During the lift the
-    // measured stick-slip breaks away in spikes up to 0.12 rad/s at J2 and
-    // 0.16 rad/s at J4 (command peak 0.015 rad/s); a runaway is far above
-    // 0.25 rad/s.
+    // The stand can unload J2/J4/J7 briefly (recorded up to 0.090 rad/s).
+    // The 0.5 s persistence check is not a substitute for an instantaneous
+    // ceiling. Other axes do not participate in this transfer.
     const bool lift_axis = i == 1 || i == 3;
-    const double speed_limit = moving ? (lift_axis ? 0.25 : 0.10) : 0.05;
     const bool transfer = p == Phase::Loading || p == Phase::Settling;
-    if (speed > speed_limit && !transfer) {
+    const double speed_limit = moving ? (lift_axis ? 0.25 : 0.10) :
+      (transfer && kMaxIncrease[i] > 0.0 ? 0.10 : 0.05);
+    if (speed > speed_limit) {
       return fail("Joint_%u velocity %.4f rad/s > %.4f rad/s during %s (support %u%%, feedback %u ms)",
         joint, speed, speed_limit, phase, support, static_cast<unsigned>(j.feedback_age_ms[i]));
     }

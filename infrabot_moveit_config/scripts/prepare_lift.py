@@ -38,7 +38,7 @@ MIN_Q = [-.18, 0, -.06, .01, -.10, -.10, -.10]
 MAX_Q = [.18, .06, .06, .09, .10, .10, .10]
 LINKS = ['Link_4', 'Link_7', 'tool_tcp']
 # Rise allowed while the stand unloads (driver kRise plus one telemetry quantum).
-RISE = [0, .0101, 0, .0201, 0, 0, .0121]
+RISE = [0, .0101, 0, .0201, 0, .0071, .0121]
 # Rest band after the lift for joints it does not drive (driver kLiftRest plus
 # one telemetry quantum). Measured: J5 -4 mrad, J7 +4 mrad after the lift.
 REST = [.0051, .0031, .0061, .0031, .0071, .0071, .0091]
@@ -110,6 +110,20 @@ def verify_model(xml, tool):
 
 def path_samples(start):
     return (pose(start, DISTANCE*k/55) for k in range(56))
+
+
+def check_loaded_path(reference, measured, validate):
+    # Transfer can raise J4 by 20 mrad even though the JTC reference stays
+    # fixed. Check both the nominal path and a straight recovery from the
+    # loaded pose to the SAME endpoint, not another 0.110 rad from measured.
+    check(tracked(measured, reference, RISE), '承重后姿态超出预览范围')
+    end = pose(reference, DISTANCE)
+    for q in path_samples(reference):
+        validate(q)
+    if difference(reference, measured) > 1e-6:
+        intervals = math.ceil(difference(measured, end) / .002)
+        for k in range(intervals):  # endpoint already checked above
+            validate([a + (b-a)*k/intervals for a, b in zip(measured, end, strict=True)])
 
 
 def validate_path(start, evaluate):
@@ -320,6 +334,14 @@ class Lift:
                   [round(1000*(q[i]-reference[i]), 1) for i in (1, 3, 6)], flush=True)
             check(difference(ref, reference) < 1e-6 and tracked(q, reference, RISE),
                   '承重后姿态已偏移，禁止抬臂')
+            # The planning scene may also have changed during the ramp. The
+            # service calls spin the same lease and the driver retains its
+            # time, effort and position guards throughout this recheck.
+            check_loaded_path(reference, q, self.valid_robot_state)
+            checked = q
+            ref, q = self.stationary(.2, RISE)
+            check(difference(ref, reference) < 1e-6 and difference(q, checked) < .0011,
+                  '碰撞复核期间承重姿态改变，未发送抬臂轨迹')
             # The arm stays raised on the unloading stand until the lift
             # releases it. Widen only the J2/J4 path tolerance by that rise;
             # the driver still limits a sag to 0.012 rad.
@@ -387,7 +409,8 @@ class Lift:
         (directory / 'preview.json').write_text(json.dumps(
             dict(links=LINKS, measured=observed, seconds=DURATION, samples=path), indent=2))
         print('起始实测 J1–J7 (rad)', [round(q, 5) for q in observed])
-        print('原位承重过渡约 8 秒，可能改变受力和姿态。之后 J2、J4 各增加 0.110 rad，'
+        print('承重补偿净增加时间约 8 秒，检测到运动会暂停，可能改变受力和姿态。'
+              '复核承重后姿态与路径后，J2、J4 参考角各增加 0.110 rad，'
               '其余关节规划角不变，14 秒抬升，1 秒保持。')
         for i, name in enumerate(LINKS):
             delta = [round((b-a)*1000, 2) for a, b in

@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Real H7C only. Position tolerances are radians in encoder coordinates.
+controller_manager:
+  ros__parameters:
+    defaults:
+      deactivate_controllers_on_hardware_self_deactivate: true
 joint_trajectory_controller:
   ros__parameters:
     interpolate_from_desired_state: true

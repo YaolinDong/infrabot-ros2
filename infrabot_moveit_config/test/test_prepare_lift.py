@@ -49,6 +49,29 @@ def test_preview_samples_full_path_and_rejects_midpoint_violations():
         lift.validate_path(START, lambda _: [[0., 0., 0.]]*3)
 
 
+def test_loaded_path_rechecks_scene_and_does_not_add_rise_to_target():
+    # Recorded 2026-12-19: J2 +2, J4 +11, J6 +2, J7 +4 mrad during transfer.
+    entry = [-.033, .003, -.034, .046, -.047, -.004, .010]
+    loaded = [-.033, .005, -.034, .057, -.047, -.002, .014]
+    points = []
+    lift.check_loaded_path(entry, loaded, points.append)
+    assert points[:56] == list(lift.path_samples(entry))
+    assert points[56] == loaded
+    end = lift.pose(entry, lift.DISTANCE)
+    assert max(q[3] for q in points) == pytest.approx(end[3])
+    for a, b in zip(points[56:], points[57:] + [end]):
+        assert lift.difference(a, b) <= .002000001
+
+    def blocked(q):
+        if .07 < q[3] < .08 and q[6] > entry[6]:
+            raise RuntimeError('loaded path collision')
+
+    with pytest.raises(RuntimeError, match='loaded path collision'):
+        lift.check_loaded_path(entry, loaded, blocked)
+    with pytest.raises(RuntimeError, match='承重后姿态'):
+        lift.check_loaded_path(entry, lift.pose(entry, .025), blocked)
+
+
 def test_rest_band_and_rise_bounds():
     end = lift.pose(START, lift.DISTANCE)
     assert lift.tracked(end, end)
@@ -66,6 +89,13 @@ def test_rest_band_and_rise_bounds():
     arm[6] += .008
     assert lift.tracked(arm, end, lift.RISE, lift.REST)
     assert lift.lifted(arm, end, lift.RISE, lift.REST)
+    # The recorded J6 rise with the wrist on the stand stays inside RISE; an
+    # extra rise does not.
+    arm = list(end)
+    arm[5] += .004
+    assert lift.tracked(arm, end, lift.RISE)
+    arm[5] = end[5] + .0072
+    assert not lift.tracked(arm, end, lift.RISE)
     # A real sag, a short endpoint or an extra rise is still rejected.
     bad = list(end)
     bad[4] -= .0072

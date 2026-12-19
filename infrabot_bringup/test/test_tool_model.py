@@ -35,6 +35,8 @@ def test_static_support_uses_the_description_in_joint_order_only_on_hardware():
 def test_real_trajectory_checks_all_seven_joints():
     folder = Path(get_package_share_directory('infrabot_bringup')) / 'config'
     overlay = yaml.safe_load((folder / 'hardware_trajectory.yaml').read_text())
+    defaults = overlay['controller_manager']['ros__parameters']['defaults']
+    assert defaults['deactivate_controllers_on_hardware_self_deactivate'] is True
     jtc = overlay['joint_trajectory_controller']['ros__parameters']
     assert jtc['interpolate_from_desired_state']
     assert jtc['set_last_command_interface_value_as_state_on_activation']

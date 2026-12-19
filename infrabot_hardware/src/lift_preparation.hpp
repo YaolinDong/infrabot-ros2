@@ -25,6 +25,8 @@ public:
   // Called from the non-RT service. A single request cannot move a setpoint.
   bool heartbeat(bool enable, int64_t now_us, std::string & status);
   void cancel();
+  // Control thread only: latch a stream fault without overwriting a guard trip.
+  void abort(const char * reason);
 
   // Called from write() only. Times are from the host steady clock.
   const char * update(

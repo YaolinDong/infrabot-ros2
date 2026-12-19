@@ -263,6 +263,25 @@ TEST(LiftPreparation, LoadingAcceptsTheRecordedJ7RiseFromALowerSeatedStart)
   EXPECT_EQ(b.lift.phase(), Phase::Failed);
 }
 
+TEST(LiftPreparation, LoadingAcceptsTheRecordedJ6RiseAndSettlesWithIt)
+{
+  Bench b;
+  b.report_weight();
+  ASSERT_NO_FATAL_FAILURE(b.reach(Phase::Loading));
+  // Recorded 2026-12-20: with the wrist resting on the stand, J6 rose 4 mrad
+  // while the support ramped (0.16 N m at kp 40) and held there at full support.
+  b.feedback.position[5] = static_cast<float>(kStart[5] + .004);
+  b.feedback.torque[5] = -0.12f;
+  ASSERT_NO_FATAL_FAILURE(b.reach(Phase::Loaded, 2000));
+  for (int i = 0; i < 50; ++i) ASSERT_EQ(nullptr, b.tick());
+  EXPECT_EQ(b.lift.phase(), Phase::Loaded);
+  b.feedback.position[5] = static_cast<float>(kStart[5] + .0071);
+  const char * result = b.tick();
+  ASSERT_NE(nullptr, result);
+  EXPECT_TRUE(says(result, "Joint_6 rose 0.0071 rad > 0.0070 rad while the stand unloads during loaded"));
+  EXPECT_EQ(b.lift.phase(), Phase::Failed);
+}
+
 TEST(LiftPreparation, LoadingPausesWhileTheArmMovesAndResumesWhenQuiet)
 {
   Bench b;
@@ -313,6 +332,63 @@ TEST(LiftPreparation, LoadingToleratesABriefSupportReleaseTransient)
   EXPECT_EQ(b.lift.phase(), Phase::Loading);
   b.feedback.velocity[3] = 0.0f;
   ASSERT_NO_FATAL_FAILURE(b.reach(Phase::Loaded, 2000));
+}
+
+TEST(LiftPreparation, LoadReleaseTransientHasAnImmediateCeilingOnEveryJoint)
+{
+  for (auto phase : {Phase::Loading, Phase::Settling}) {
+    for (std::size_t i = 0; i < kStart.size(); ++i) {
+      Bench b;
+      b.report_weight();
+      ASSERT_NO_FATAL_FAILURE(b.reach(phase));
+      const auto before = b.lift.extra_support();
+      const bool supported = i == 1 || i == 3 || i == 6;
+      if (supported) {
+        b.feedback.velocity[i] = .090f;
+        ASSERT_EQ(nullptr, b.tick());
+      }
+      b.feedback.velocity[i] = supported ? -.101f : .056f;
+      const auto result = b.tick();
+      ASSERT_TRUE(says(result, "velocity")) << i;
+      EXPECT_EQ(b.lift.extra_support(), before);
+      EXPECT_EQ(b.lift.phase(), Phase::Failed);
+    }
+  }
+}
+
+TEST(LiftPreparation, BreakawayAllowanceDoesNotApplyToWeightTransfer)
+{
+  Bench b;
+  ASSERT_NO_FATAL_FAILURE(b.reach(Phase::Loading));
+  b.feedback.torque[3] = 8.0f;
+  ASSERT_TRUE(says(b.tick(), "Joint_4 torque 8.00 N m > 7.50 N m limit during loading"));
+  b.lift.abort("secondary stream error");
+  EXPECT_FALSE(b.lift.heartbeat(false, b.now, b.status));
+  EXPECT_NE(b.status.find("Joint_4 torque"), std::string::npos);
+  EXPECT_FALSE(b.lift.heartbeat(true, b.now, b.status));
+  EXPECT_NE(b.status.find("Joint_4 torque"), std::string::npos);
+}
+
+TEST(LiftPreparation, CancellationDoesNotReportTheHostUptimeAsALeaseAge)
+{
+  Bench b;
+  ASSERT_NO_FATAL_FAILURE(b.reach(Phase::Loading));
+  b.lift.cancel();
+  const char * reason = b.tick(false);
+  ASSERT_TRUE(says(reason, "cancelled"));
+  EXPECT_FALSE(says(reason, "ms old"));
+  EXPECT_FALSE(b.lift.heartbeat(true, b.now, b.status));
+  EXPECT_EQ(b.status, reason);
+}
+
+TEST(LiftPreparation, StreamFailureCannotLeaveAnApparentlyLiveLift)
+{
+  Bench b;
+  ASSERT_NO_FATAL_FAILURE(b.reach(Phase::Loading));
+  b.lift.abort("telemetry stale");
+  EXPECT_FALSE(b.lift.heartbeat(true, b.now, b.status));
+  EXPECT_EQ(b.status, "telemetry stale");
+  EXPECT_EQ(b.lift.phase(), Phase::Failed);
 }
 
 TEST(LiftPreparation, LoadingFailsWhenFastMotionPersists)

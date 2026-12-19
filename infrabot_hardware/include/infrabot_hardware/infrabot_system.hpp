@@ -53,7 +53,7 @@ private:
   bool wait_for_telemetry(std::string & error);
   bool check_tool(infrabot::ToolParams * applied = nullptr) const;
   bool confirm_hold(infrabot::RobotState & entry, std::string & error);
-  void halt(bool wait);
+  bool halt();
 
   std::string robot_ip_ = "192.168.0.50";
   uint32_t telemetry_timeout_ms_ = 100;
