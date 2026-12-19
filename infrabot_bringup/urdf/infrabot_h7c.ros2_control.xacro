@@ -18,7 +18,7 @@
   </xacro:macro>
 
   <xacro:macro name="infrabot_h7c_ros2_control"
-               params="name robot_ip use_mock_hardware telemetry_timeout_ms:=100 command_timeout_ms:=100 use_gazebo:=false">
+               params="name robot_ip use_mock_hardware telemetry_timeout_ms:=100 command_timeout_ms:=100 use_gazebo:=false enable_lift_preparation:=false">
     <ros2_control name="${name}" type="system">
       <hardware>
         <xacro:if value="${use_gazebo}">
@@ -33,6 +33,18 @@
             <param name="robot_ip">${robot_ip}</param>
             <param name="telemetry_timeout_ms">${telemetry_timeout_ms}</param>
             <param name="command_timeout_ms">${command_timeout_ms}</param>
+            <!-- Only an explicit transfer from a rest needs the absolute offsets. -->
+            <xacro:property name="drive" value="${xacro.load_yaml('$(find infrabot_description)/config/h7c_friction.yaml').joints}"/>
+            <param name="static_springs">
+              ${drive.Joint_1.spring} ${drive.Joint_2.spring} ${drive.Joint_3.spring} ${drive.Joint_4.spring}
+              ${drive.Joint_5.spring} ${drive.Joint_6.spring} ${drive.Joint_7.spring}
+            </param>
+            <xacro:if value="${enable_lift_preparation}">
+              <param name="lift_static_offsets">
+                ${drive.Joint_1.offset} ${drive.Joint_2.offset} ${drive.Joint_3.offset} ${drive.Joint_4.offset}
+                ${drive.Joint_5.offset} ${drive.Joint_6.offset} ${drive.Joint_7.offset}
+              </param>
+            </xacro:if>
           </xacro:unless>
         </xacro:unless>
       </hardware>

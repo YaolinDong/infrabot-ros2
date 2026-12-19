@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ET
 from ament_index_python.packages import get_package_share_directory
 import pytest
 import xacro
+import yaml
 
 from infrabot_bringup.tool_model import add_tool, bringup_tool, load_tool, validate_tool
 
@@ -18,6 +19,27 @@ def model(mock):
     folder = Path(get_package_share_directory('infrabot_bringup'))
     return xacro.process_file(str(folder / 'urdf/infrabot_h7c.urdf.xacro'),
                               mappings={'use_mock_hardware': 'true' if mock else 'false'}).toxml()
+
+
+def test_static_support_uses_the_description_in_joint_order_only_on_hardware():
+    path = Path(get_package_share_directory('infrabot_description')) / 'config/h7c_friction.yaml'
+    friction = yaml.safe_load(path.read_text())
+    assert friction['friction_model'] == 'linear'
+    key = "ros2_control/hardware/param[@name='static_springs']"
+    assert ET.fromstring(model(True)).find(key) is None
+    params = ET.fromstring(model(False)).findtext(key)
+    assert list(map(float, params.split())) == [
+        friction['joints'][f'Joint_{i}']['spring'] for i in range(1, 8)]
+
+
+def test_real_trajectory_checks_all_seven_joints():
+    folder = Path(get_package_share_directory('infrabot_bringup')) / 'config'
+    overlay = yaml.safe_load((folder / 'hardware_trajectory.yaml').read_text())
+    jtc = overlay['joint_trajectory_controller']['ros__parameters']
+    assert jtc['interpolate_from_desired_state']
+    assert jtc['set_last_command_interface_value_as_state_on_activation']
+    assert jtc['constraints'] == {
+        f'Joint_{i}': {'trajectory': 0.012, 'goal': 0.009} for i in range(1, 8)}
 
 
 def test_no_probe_or_implicit_geometry(tmp_path):

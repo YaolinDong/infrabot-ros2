@@ -107,3 +107,13 @@ TEST_F(LoadInfrabotSystem, RejectsBadTimeout)
     node_->get_logger());
   EXPECT_FALSE(rm.are_components_initialized());
 }
+
+TEST_F(LoadInfrabotSystem, RejectsSwappedControlJoints)
+{
+  auto xml = urdf();
+  const auto start = xml.find("<ros2_control");
+  xml[xml.find("Joint_2", start) + 6] = '4';
+  xml[xml.find("Joint_4", xml.find("Joint_3", start)) + 6] = '2';
+  hardware_interface::ResourceManager rm(xml, node_->get_clock(), node_->get_logger());
+  EXPECT_FALSE(rm.are_components_initialized());
+}

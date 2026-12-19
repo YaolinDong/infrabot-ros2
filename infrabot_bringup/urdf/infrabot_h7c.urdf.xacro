@@ -5,6 +5,7 @@
   <xacro:arg name="robot_ip" default="192.168.0.50"/>
   <xacro:arg name="use_gazebo" default="false"/>
   <xacro:arg name="use_mock_hardware" default="false"/>
+  <xacro:arg name="enable_lift_preparation" default="false"/>
 
   <xacro:include filename="$(find infrabot_description)/urdf/infrabot_h7c.urdf"/>
   <xacro:include filename="$(find infrabot_bringup)/urdf/infrabot_h7c.ros2_control.xacro"/>
@@ -15,5 +16,6 @@
   </xacro:if>
 
   <xacro:infrabot_h7c_ros2_control name="InfrabotH7C" robot_ip="$(arg robot_ip)"
+                                   enable_lift_preparation="$(arg enable_lift_preparation)"
                                    use_mock_hardware="$(arg use_mock_hardware)" use_gazebo="$(arg use_gazebo)"/>
 </robot>

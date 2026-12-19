@@ -1,21 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Yaolin Dong
 #include "infrabot_hardware/infrabot_system.hpp"
+#include "hold_check.hpp"
+#include "joint_support.hpp"
+#include "lift_preparation.hpp"
 #include "tool_match.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <stdexcept>
 #include <thread>
 
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
 #include "rclcpp/logging.hpp"
+#include "std_srvs/srv/set_bool.hpp"
 
 namespace infrabot_hardware
 {
 namespace
 {
 constexpr uint8_t kArmMask = INFRABOT_ARM_MASK;
+
+int64_t steady_us()
+{
+  return std::chrono::duration_cast<std::chrono::microseconds>(
+    std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 uint32_t parse_ms(
   const std::unordered_map<std::string, std::string> & params, const std::string & key,
@@ -33,6 +44,30 @@ bool has(const std::vector<hardware_interface::InterfaceInfo> & list, const std:
   return std::any_of(list.begin(), list.end(), [&](const auto & i) { return i.name == name; });
 }
 }  // namespace
+
+// No callback touches the hardware or changes a target. The lease is valid
+// for a single activation and is never offered by the normal driver.
+struct LiftEndpoint
+{
+  using Pulse = std_srvs::srv::SetBool;
+  std::shared_ptr<LiftPreparation> session;
+  rclcpp::Service<Pulse>::SharedPtr service;
+
+  LiftEndpoint(
+    rclcpp::Node & node, const std::string & offsets, const infrabot::JointState & feedback,
+    const infrabot::JointCommand & hold, const JointSupport::Positions & gravity)
+  : session(std::make_shared<LiftPreparation>(offsets, feedback, hold, gravity))
+  {
+    service = node.create_service<Pulse>("infrabot/prepare_lift",
+      [state = session](Pulse::Request::SharedPtr request, Pulse::Response::SharedPtr response) {
+        response->success = state->heartbeat(request->data, steady_us(), response->message);
+      }, rclcpp::ServicesQoS().keep_last(1));
+  }
+  ~LiftEndpoint() { session->cancel(); }
+};
+
+InfrabotSystem::InfrabotSystem() = default;
+InfrabotSystem::~InfrabotSystem() = default;
 
 InfrabotSystem::CallbackReturn InfrabotSystem::on_init(
   const hardware_interface::HardwareComponentInterfaceParams & params)
@@ -58,6 +93,10 @@ InfrabotSystem::CallbackReturn InfrabotSystem::check_info()
   }
   for (std::size_t i = 0; i < kJoints; ++i) {
     const auto & joint = info_.joints[i];
+    if (joint.name != "Joint_" + std::to_string(i + 1)) {
+      RCLCPP_ERROR(get_logger(), "Expected Joint_%zu, got %s", i + 1, joint.name.c_str());
+      return CallbackReturn::ERROR;
+    }
     if (joint.command_interfaces.size() != 1 ||
         joint.command_interfaces[0].name != hardware_interface::HW_IF_POSITION)
     {
@@ -94,7 +133,7 @@ bool InfrabotSystem::wait_for_telemetry(std::string & error)
   return true;
 }
 
-bool InfrabotSystem::check_tool() const
+bool InfrabotSystem::check_tool(infrabot::ToolParams * applied) const
 {
   const auto & config = info_.hardware_parameters;
   const auto fields = config.find("expected_tool");
@@ -113,6 +152,7 @@ bool InfrabotSystem::check_tool() const
       "Reload the same profile in bringup and MoveIt.", tool.name.c_str(), unsigned(tool.revision));
     return false;
   }
+  if (applied) *applied = tool;
   return true;
 }
 
@@ -131,7 +171,24 @@ InfrabotSystem::CallbackReturn InfrabotSystem::on_configure(const rclcpp_lifecyc
     robot_.reset();
     return CallbackReturn::ERROR;
   }
-  if (!check_tool()) {
+  infrabot::ToolParams applied;
+  if (!robot_->state().joints.has_command) {
+    RCLCPP_ERROR(get_logger(), "Position support requires telemetry v3");
+    robot_.reset();
+    return CallbackReturn::ERROR;
+  }
+  if (!check_tool(&applied)) {
+    robot_.reset();
+    return CallbackReturn::ERROR;
+  }
+  try {
+    const auto springs = info_.hardware_parameters.find("static_springs");
+    if (springs == info_.hardware_parameters.end()) {
+      throw std::invalid_argument("missing static_springs, rebuild infrabot_bringup");
+    }
+    support_ = std::make_unique<JointSupport>(info_.original_xml, springs->second, applied);
+  } catch (const std::exception & e) {
+    RCLCPP_ERROR(get_logger(), "Cannot configure H7C support model: %s", e.what());
     robot_.reset();
     return CallbackReturn::ERROR;
   }
@@ -154,18 +211,62 @@ InfrabotSystem::CallbackReturn InfrabotSystem::on_configure(const rclcpp_lifecyc
     info.firmware.c_str(), info.protocol_major, info.protocol_minor);
   return CallbackReturn::SUCCESS;
 }
+
+bool InfrabotSystem::confirm_hold(infrabot::RobotState & entry, std::string & error)
+{
+  using namespace std::chrono_literals;
+  const auto deadline = std::chrono::steady_clock::now() + 1s;
+  HoldWindow window;
+  while (std::chrono::steady_clock::now() < deadline) {
+    const auto s = robot_->state();
+    if (s.mode != infrabot::Mode::Idle) break;
+    if (!window.ready(s, telemetry_timeout_ms_)) {
+      std::this_thread::sleep_for(2ms);
+      continue;
+    }
+    // GET_HOLD rounds to mrad; v3 telemetry truncates. Never substitute
+    // the measured angles if the MCU cannot confirm its commanded hold.
+    std::array<float, 8> hold;
+    if (!robot_->read_hold_command(hold, error)) return false;
+    entry = robot_->state();
+    if (!window.ready(entry, telemetry_timeout_ms_)) break;
+    JointSupport::Positions measured;
+    for (std::size_t i = 0; i < kJoints; ++i) {
+      if (!std::isfinite(hold[i]) || std::abs(hold[i] - entry.joints.command_position[i]) > 0.0011f) {
+        error = "hold changed while reading Joint_" + std::to_string(i + 1);
+        return false;
+      }
+      measured[i] = entry.joints.position[i];
+      command_.position[i] = hold[i];
+    }
+    if (support_->latch(measured, command_.position, command_.kp)) return true;
+    error = "entry hold outside H7C position or support limits";
+    return false;
+  }
+  error = "need fresh, stationary J1-J7 feedback in IDLE hold with zero feed-forward";
+  return false;
+}
+
 InfrabotSystem::CallbackReturn InfrabotSystem::on_activate(const rclcpp_lifecycle::State &)
 {
   std::string error;
-  if (!robot_ || !wait_for_telemetry(error)) {
+  if (!robot_ || !support_ || !wait_for_telemetry(error)) {
     RCLCPP_ERROR(get_logger(), "Activate: %s", error.empty() ? "not connected" : error.c_str());
     return CallbackReturn::ERROR;
   }
-  if (robot_->state().mode != infrabot::Mode::Idle && !robot_->stop(error)) {
-    RCLCPP_ERROR(get_logger(), "Return to IDLE: %s", error.c_str());
+  const auto before = robot_->state();
+  if (before.mode != infrabot::Mode::Idle || !before.zero_valid) {
+    RCLCPP_ERROR(get_logger(), "Activation requires calibrated zeros and IDLE mode");
     return CallbackReturn::ERROR;
   }
-  if (!check_tool()) return CallbackReturn::ERROR;
+  const auto offsets = info_.hardware_parameters.find("lift_static_offsets");
+  const bool lift = offsets != info_.hardware_parameters.end();
+  infrabot::ToolParams applied;
+  if (!check_tool(&applied)) return CallbackReturn::ERROR;
+  if (lift && (!get_node() || !(applied.mass_kg > 0) || (before.enabled_mask & ~kArmMask))) {
+    RCLCPP_ERROR(get_logger(), "Lift preparation requires an executor, a verified tool and J8 off");
+    return CallbackReturn::ERROR;
+  }
   if ((robot_->state().enabled_mask & kArmMask) != kArmMask) {
     RCLCPP_INFO(get_logger(), "Enabling J1-J7");
     if (!robot_->servo_on(infrabot::MotorGroup::Arm, error)) {
@@ -173,30 +274,65 @@ InfrabotSystem::CallbackReturn InfrabotSystem::on_activate(const rclcpp_lifecycl
       return CallbackReturn::ERROR;
     }
   }
+  command_ = infrabot::JointCommand{};
+  infrabot::RobotState entry;
+  if (!confirm_hold(entry, error)) {
+    RCLCPP_ERROR(get_logger(), "Cannot confirm the MIT hold: %s", error.c_str());
+    return CallbackReturn::ERROR;
+  }
+  lift_.reset();
+  if (lift) {
+    try {
+      lift_ = std::make_unique<LiftEndpoint>(
+        *get_node(), offsets->second, entry.joints, command_, support_->entry_gravity());
+    } catch (const std::exception & e) {
+      RCLCPP_ERROR(get_logger(), "Cannot prepare lift: %s", e.what());
+      return CallbackReturn::ERROR;
+    }
+  }
   if (!robot_->switch_mode(infrabot::Mode::RtJoint, error)) {
+    lift_.reset();
     RCLCPP_ERROR(get_logger(), "Enter RT_JOINT: %s", error.c_str());
     return CallbackReturn::ERROR;
   }
   const auto hold = robot_->hold_command();
-  command_ = infrabot::JointCommand{};
-  std::copy_n(hold.begin(), kJoints, command_.position.begin());
+  const auto rt = robot_->state();
+  if (!confirmed_rt_hold(rt, entry, command_, telemetry_timeout_ms_) ||
+    !std::equal(command_.position.begin(), command_.position.end(), hold.begin()))
+  {
+    RCLCPP_ERROR(get_logger(), "The confirmed MCU hold changed during RT_JOINT handover");
+    halt(true);
+    lift_.reset();
+    return CallbackReturn::ERROR;
+  }
   infrabot::JointStreamOptions options;
   options.command_timeout_ms = command_timeout_ms_;
   options.feedback_timeout_ms = telemetry_timeout_ms_;
   if (!robot_->start_joint_stream(command_, options, error)) {
     RCLCPP_ERROR(get_logger(), "Start the joint stream: %s", error.c_str());
     halt(true);
+    lift_.reset();
     return CallbackReturn::ERROR;
   }
   // RT_JOINT locks the MCU tool. Verify once more while the native stream
   // holds its entry pose, before accepting ROS trajectory commands.
-  if (!check_tool()) {
+  if (!check_tool() || !confirmed_rt_hold(robot_->state(), entry, command_, telemetry_timeout_ms_)) {
+    RCLCPP_ERROR(get_logger(), "Tool or hold changed before accepting ROS commands");
     halt(true);
+    lift_.reset();
     return CallbackReturn::ERROR;
   }
-  for (std::size_t i = 0; i < kJoints; ++i) set_command(position_command_[i], double(hold[i]));
+  // A MoveIt trajectory (including t=0) uses encoder coordinates. Only the
+  // wire command carries the support offset, even during JTC activation.
+  for (std::size_t i = 0; i < kJoints; ++i) {
+    measured_[i] = entry.joints.position[i];
+    set_command(position_command_[i], measured_[i]);
+  }
+  stream_epoch_ = entry.telemetry_epoch;
+  feedback_ = rt.joints;
   active_ = true;
-  RCLCPP_INFO(get_logger(), "Streaming RT_JOINT from the hold position");
+  if (lift_) RCLCPP_INFO(get_logger(), "Lift preparation enabled. Waiting in the entry hold.");
+  RCLCPP_INFO(get_logger(), "Streaming RT_JOINT with verified hold and differential gravity support");
   return CallbackReturn::SUCCESS;
 }
 
@@ -206,18 +342,34 @@ void InfrabotSystem::halt(bool wait)
   if (!robot_) return;
   robot_->stop_joint_stream();
   std::string error;
-  if (!robot_->stop(error, wait)) RCLCPP_WARN(get_logger(), "Controlled stop: %s", error.c_str());
+  if (wait) {
+    // The waiting form refuses to send STOP when telemetry is stale (a stream
+    // loss): send the stop without waiting first in that case, then confirm.
+    if (robot_->state().telemetry_age_ms <= telemetry_timeout_ms_) {
+      if (robot_->stop(error, true)) {
+        RCLCPP_INFO(get_logger(), "Controlled stop confirmed by the MCU; arm holds enabled");
+        return;
+      }
+      RCLCPP_WARN(get_logger(), "Controlled stop not confirmed: %s", error.c_str());
+    } else {
+      RCLCPP_WARN(get_logger(), "Telemetry stale during stop; sending STOP without waiting");
+    }
+  }
+  if (!robot_->stop(error, false)) RCLCPP_WARN(get_logger(), "Controlled stop: %s", error.c_str());
+  else if (wait) RCLCPP_WARN(get_logger(), "Controlled stop sent; MCU confirmation unavailable");
 }
 
 InfrabotSystem::CallbackReturn InfrabotSystem::on_deactivate(const rclcpp_lifecycle::State &)
 {
   halt(true);
+  lift_.reset();
   return CallbackReturn::SUCCESS;
 }
 
 InfrabotSystem::CallbackReturn InfrabotSystem::on_cleanup(const rclcpp_lifecycle::State &)
 {
   if (active_) halt(true);
+  lift_.reset();
   robot_.reset();
   return CallbackReturn::SUCCESS;
 }
@@ -229,8 +381,10 @@ InfrabotSystem::CallbackReturn InfrabotSystem::on_shutdown(const rclcpp_lifecycl
 
 InfrabotSystem::CallbackReturn InfrabotSystem::on_error(const rclcpp_lifecycle::State &)
 {
-  halt(false);
-  robot_.reset();
+  if (active_) halt(true);
+  // Keep robot_ and lift_ until cleanup: the client reads the failure reason
+  // from the next /infrabot/prepare_lift heartbeat instead of timing out on a
+  // vanished service, and telemetry keeps the MCU in its IDLE hold.
   return CallbackReturn::SUCCESS;
 }
 
@@ -243,15 +397,20 @@ hardware_interface::return_type InfrabotSystem::read(const rclcpp::Time &, const
       s.telemetry_age_ms);
     return active_ ? hardware_interface::return_type::ERROR : hardware_interface::return_type::OK;
   }
-  for (std::size_t i = 0; i < kJoints; ++i) {
-    set_state(position_state_[i], double(s.joints.position[i]));
-    set_state(velocity_state_[i], double(s.joints.velocity[i]));
-    set_state(effort_state_[i], double(s.joints.torque[i]));
-  }
-  if (active_ && s.mode != infrabot::Mode::RtJoint) {
-    RCLCPP_ERROR(get_logger(), "The controller left RT_JOINT (%s, stop reason %u)",
+  if (active_ && (s.mode != infrabot::Mode::RtJoint || s.telemetry_epoch != stream_epoch_ ||
+    (lift_ && s.enabled_mask != kArmMask) ||
+    !valid_feedback(s, telemetry_timeout_ms_)))
+  {
+    RCLCPP_ERROR(get_logger(), "Lost RT_JOINT or valid drive feedback (%s, stop reason %u)",
       infrabot::status_name(s.operational_status), unsigned(s.safety.stop_reason));
     return hardware_interface::return_type::ERROR;
+  }
+  if (lift_) feedback_ = s.joints;
+  for (std::size_t i = 0; i < kJoints; ++i) {
+    measured_[i] = s.joints.position[i];
+    set_state(position_state_[i], measured_[i]);
+    set_state(velocity_state_[i], double(s.joints.velocity[i]));
+    set_state(effort_state_[i], double(s.joints.torque[i]));
   }
   return hardware_interface::return_type::OK;
 }
@@ -259,9 +418,21 @@ hardware_interface::return_type InfrabotSystem::read(const rclcpp::Time &, const
 hardware_interface::return_type InfrabotSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
 {
   if (!active_) return hardware_interface::return_type::OK;
+  JointSupport::Positions desired;
   for (std::size_t i = 0; i < kJoints; ++i) {
-    const double q = get_command<double>(position_command_[i]);
-    if (std::isfinite(q)) command_.position[i] = static_cast<float>(q);
+    desired[i] = get_command<double>(position_command_[i]);
+  }
+  JointSupport::Positions extra{};
+  if (lift_) {
+    if (const char * problem = lift_->session->update(steady_us(), desired, feedback_)) {
+      RCLCPP_ERROR(get_logger(), "Lift preparation stopped: %s", problem);
+      return hardware_interface::return_type::ERROR;
+    }
+    extra = lift_->session->extra_support();
+  }
+  if (const char * problem = support_->translate(desired, measured_, command_.position, extra)) {
+    RCLCPP_ERROR(get_logger(), "Rejected RT_JOINT command: %s", problem);
+    return hardware_interface::return_type::ERROR;
   }
   if (!robot_->servej(command_, error_)) {
     RCLCPP_ERROR(get_logger(), "Joint stream: %s", error_.c_str());

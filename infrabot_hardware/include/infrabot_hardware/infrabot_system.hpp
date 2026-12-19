@@ -15,6 +15,8 @@
 
 namespace infrabot_hardware
 {
+class JointSupport;
+struct LiftEndpoint;
 
 // ros2_control system for the H7C arm, J1-J7.
 //
@@ -29,6 +31,9 @@ class InfrabotSystem : public hardware_interface::SystemInterface
 public:
   static constexpr std::size_t kJoints = 7;
   using CallbackReturn = hardware_interface::CallbackReturn;
+
+  InfrabotSystem();
+  ~InfrabotSystem() override;
 
   CallbackReturn on_init(const hardware_interface::HardwareComponentInterfaceParams & params) override;
   CallbackReturn on_configure(const rclcpp_lifecycle::State & previous_state) override;
@@ -46,7 +51,8 @@ public:
 private:
   CallbackReturn check_info();
   bool wait_for_telemetry(std::string & error);
-  bool check_tool() const;
+  bool check_tool(infrabot::ToolParams * applied = nullptr) const;
+  bool confirm_hold(infrabot::RobotState & entry, std::string & error);
   void halt(bool wait);
 
   std::string robot_ip_ = "192.168.0.50";
@@ -54,8 +60,13 @@ private:
   uint32_t command_timeout_ms_ = 100;
 
   std::unique_ptr<infrabot::Robot> robot_;
+  std::unique_ptr<JointSupport> support_;
+  std::unique_ptr<LiftEndpoint> lift_;
+  infrabot::JointState feedback_{};
+  uint32_t stream_epoch_ = 0;
   bool active_ = false;
   infrabot::JointCommand command_;
+  std::array<double, kJoints> measured_{};
   std::array<std::string, kJoints> position_state_, velocity_state_, effort_state_;
   std::array<std::string, kJoints> position_command_;
   std::string error_;
