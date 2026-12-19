@@ -158,6 +158,7 @@ bool InfrabotSystem::check_tool(infrabot::ToolParams * applied) const
 
 InfrabotSystem::CallbackReturn InfrabotSystem::on_configure(const rclcpp_lifecycle::State &)
 {
+  lift_.reset();
   robot_ = std::make_unique<infrabot::Robot>(robot_ip_);
   std::string error;
   if (!robot_->connect(error) || !wait_for_telemetry(error)) {
@@ -249,6 +250,10 @@ bool InfrabotSystem::confirm_hold(infrabot::RobotState & entry, std::string & er
 
 InfrabotSystem::CallbackReturn InfrabotSystem::on_activate(const rclcpp_lifecycle::State &)
 {
+  if (lift_ && lift_->session->phase() == LiftPreparation::Phase::Failed) {
+    RCLCPP_ERROR(get_logger(), "Inspect the failed lift and clean up before reconfiguration");
+    return CallbackReturn::FAILURE;
+  }
   std::string error;
   if (!robot_ || !support_ || !wait_for_telemetry(error)) {
     RCLCPP_ERROR(get_logger(), "Activate: %s", error.empty() ? "not connected" : error.c_str());
@@ -301,7 +306,7 @@ InfrabotSystem::CallbackReturn InfrabotSystem::on_activate(const rclcpp_lifecycl
     !std::equal(command_.position.begin(), command_.position.end(), hold.begin()))
   {
     RCLCPP_ERROR(get_logger(), "The confirmed MCU hold changed during RT_JOINT handover");
-    halt(true);
+    halt();
     lift_.reset();
     return CallbackReturn::ERROR;
   }
@@ -310,7 +315,7 @@ InfrabotSystem::CallbackReturn InfrabotSystem::on_activate(const rclcpp_lifecycl
   options.feedback_timeout_ms = telemetry_timeout_ms_;
   if (!robot_->start_joint_stream(command_, options, error)) {
     RCLCPP_ERROR(get_logger(), "Start the joint stream: %s", error.c_str());
-    halt(true);
+    halt();
     lift_.reset();
     return CallbackReturn::ERROR;
   }
@@ -318,7 +323,7 @@ InfrabotSystem::CallbackReturn InfrabotSystem::on_activate(const rclcpp_lifecycl
   // holds its entry pose, before accepting ROS trajectory commands.
   if (!check_tool() || !confirmed_rt_hold(robot_->state(), entry, command_, telemetry_timeout_ms_)) {
     RCLCPP_ERROR(get_logger(), "Tool or hold changed before accepting ROS commands");
-    halt(true);
+    halt();
     lift_.reset();
     return CallbackReturn::ERROR;
   }
@@ -336,39 +341,53 @@ InfrabotSystem::CallbackReturn InfrabotSystem::on_activate(const rclcpp_lifecycl
   return CallbackReturn::SUCCESS;
 }
 
-void InfrabotSystem::halt(bool wait)
+bool InfrabotSystem::halt()
 {
   active_ = false;
-  if (!robot_) return;
+  if (!robot_) return false;
   robot_->stop_joint_stream();
+  const auto before = robot_->state();
   std::string error;
-  if (wait) {
-    // The waiting form refuses to send STOP when telemetry is stale (a stream
-    // loss): send the stop without waiting first in that case, then confirm.
-    if (robot_->state().telemetry_age_ms <= telemetry_timeout_ms_) {
-      if (robot_->stop(error, true)) {
+  // The SDK's waiting form refuses to send if telemetry is stale. Never
+  // interpret a successful datagram send as evidence that the arm is at rest.
+  if (before.telemetry_age_ms <= telemetry_timeout_ms_ && robot_->stop(error, true)) {
+    using namespace std::chrono_literals;
+    const auto stopped = robot_->state();
+    // The first IDLE packet can still carry pre-stop CAN samples. With the
+    // stream halted, allow at most one lift feedback timeout for all seven.
+    const auto deadline = std::chrono::steady_clock::now() + 20ms;
+    while (stopped.enabled && before.telemetry_epoch == stopped.telemetry_epoch &&
+      std::chrono::steady_clock::now() < deadline)
+    {
+      std::this_thread::sleep_for(1ms);
+      const auto after = robot_->state();
+      if (!after.enabled || after.telemetry_epoch != stopped.telemetry_epoch) break;
+      if (confirmed_stop_hold(stopped, after, telemetry_timeout_ms_)) {
         RCLCPP_INFO(get_logger(), "Controlled stop confirmed by the MCU; arm holds enabled");
-        return;
+        return true;
       }
-      RCLCPP_WARN(get_logger(), "Controlled stop not confirmed: %s", error.c_str());
-    } else {
-      RCLCPP_WARN(get_logger(), "Telemetry stale during stop; sending STOP without waiting");
     }
+    RCLCPP_ERROR(get_logger(), "Controlled stop not confirmed: no fresh seven-axis enabled IDLE hold");
+    return false;
   }
-  if (!robot_->stop(error, false)) RCLCPP_WARN(get_logger(), "Controlled stop: %s", error.c_str());
-  else if (wait) RCLCPP_WARN(get_logger(), "Controlled stop sent; MCU confirmation unavailable");
+  RCLCPP_WARN(get_logger(), "Controlled stop not confirmed: %s",
+    error.empty() ? "stale telemetry" : error.c_str());
+  if (!robot_->stop(error, false)) RCLCPP_ERROR(get_logger(), "Controlled stop: %s", error.c_str());
+  return false;
 }
 
 InfrabotSystem::CallbackReturn InfrabotSystem::on_deactivate(const rclcpp_lifecycle::State &)
 {
-  halt(true);
-  lift_.reset();
+  const bool stopped = !active_ || halt();
+  // Leave the failed session queryable until cleanup, not renewable.
+  if (lift_ && lift_->session->phase() != LiftPreparation::Phase::Failed) lift_.reset();
+  if (!stopped) return CallbackReturn::ERROR;
   return CallbackReturn::SUCCESS;
 }
 
 InfrabotSystem::CallbackReturn InfrabotSystem::on_cleanup(const rclcpp_lifecycle::State &)
 {
-  if (active_) halt(true);
+  if (active_) halt();
   lift_.reset();
   robot_.reset();
   return CallbackReturn::SUCCESS;
@@ -381,7 +400,8 @@ InfrabotSystem::CallbackReturn InfrabotSystem::on_shutdown(const rclcpp_lifecycl
 
 InfrabotSystem::CallbackReturn InfrabotSystem::on_error(const rclcpp_lifecycle::State &)
 {
-  if (active_) halt(true);
+  if (lift_) lift_->session->abort("hardware or stream fault; check the driver log");
+  if (active_) halt();
   // Keep robot_ and lift_ until cleanup: the client reads the failure reason
   // from the next /infrabot/prepare_lift heartbeat instead of timing out on a
   // vanished service, and telemetry keeps the MCU in its IDLE hold.
@@ -395,6 +415,7 @@ hardware_interface::return_type InfrabotSystem::read(const rclcpp::Time &, const
   if (s.telemetry_age_ms > telemetry_timeout_ms_) {
     RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 1000, "Telemetry is %u ms old",
       s.telemetry_age_ms);
+    if (active_ && lift_) lift_->session->abort("telemetry timeout; stop not confirmed");
     return active_ ? hardware_interface::return_type::ERROR : hardware_interface::return_type::OK;
   }
   if (active_ && (s.mode != infrabot::Mode::RtJoint || s.telemetry_epoch != stream_epoch_ ||
@@ -403,6 +424,7 @@ hardware_interface::return_type InfrabotSystem::read(const rclcpp::Time &, const
   {
     RCLCPP_ERROR(get_logger(), "Lost RT_JOINT or valid drive feedback (%s, stop reason %u)",
       infrabot::status_name(s.operational_status), unsigned(s.safety.stop_reason));
+    if (lift_) lift_->session->abort("lost RT_JOINT or valid drive feedback");
     return hardware_interface::return_type::ERROR;
   }
   if (lift_) feedback_ = s.joints;
@@ -426,16 +448,22 @@ hardware_interface::return_type InfrabotSystem::write(const rclcpp::Time &, cons
   if (lift_) {
     if (const char * problem = lift_->session->update(steady_us(), desired, feedback_)) {
       RCLCPP_ERROR(get_logger(), "Lift preparation stopped: %s", problem);
-      return hardware_interface::return_type::ERROR;
+      // Stop before giving up the interfaces. On Jazzy, ERROR removes them
+      // before the controller manager can release the trajectory claims.
+      // Only a confirmed, enabled hold permits orderly self-deactivation.
+      return halt() ? hardware_interface::return_type::DEACTIVATE :
+             hardware_interface::return_type::ERROR;
     }
     extra = lift_->session->extra_support();
   }
   if (const char * problem = support_->translate(desired, measured_, command_.position, extra)) {
     RCLCPP_ERROR(get_logger(), "Rejected RT_JOINT command: %s", problem);
+    if (lift_) lift_->session->abort(problem);
     return hardware_interface::return_type::ERROR;
   }
   if (!robot_->servej(command_, error_)) {
     RCLCPP_ERROR(get_logger(), "Joint stream: %s", error_.c_str());
+    if (lift_) lift_->session->abort(error_.c_str());
     return hardware_interface::return_type::ERROR;
   }
   return hardware_interface::return_type::OK;

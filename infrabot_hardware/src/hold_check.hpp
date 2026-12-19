@@ -25,6 +25,32 @@ inline bool valid_feedback(const infrabot::RobotState & s, uint32_t timeout_ms)
   return true;
 }
 
+// A new Ethernet packet alone does not prove that each CAN drive replied.
+inline bool all_drives_updated(const infrabot::JointState & first, const infrabot::JointState & last)
+{
+  for (std::size_t i = 0; i < INFRABOT_ARM_AXES; ++i) {
+    if (last.feedback_count[i] == first.feedback_count[i]) return false;
+  }
+  return true;
+}
+
+// SDK stop(wait=true) can also return success for disabled drives. Require
+// fresh feedback from every arm drive after the SDK returns.
+inline bool confirmed_stop_hold(
+  const infrabot::RobotState & stopped, const infrabot::RobotState & after, uint32_t timeout_ms)
+{
+  if (stopped.telemetry_epoch != after.telemetry_epoch ||
+    after.joints.timestamp_us <= stopped.joints.timestamp_us ||
+    !after.enabled || !after.safety.valid || after.safety.stop_phase != infrabot::StopPhase::None ||
+    after.mode != infrabot::Mode::Idle ||
+    after.operational_status != infrabot::OperationalStatus::IdleHold ||
+    !valid_feedback(after, timeout_ms) || !all_drives_updated(stopped.joints, after.joints)) return false;
+  for (std::size_t i = 0; i < INFRABOT_ARM_AXES; ++i) {
+    if (std::abs(after.joints.velocity[i]) > 0.05f) return false;
+  }
+  return true;
+}
+
 // Observe a fixed, position-only MIT hold before switching modes. The MCU
 // clears velocity and torque feed-forward when it enters RT_JOINT.
 class HoldWindow
@@ -53,11 +79,7 @@ public:
       return false;
     }
     if (j.timestamp_us < first_.joints.timestamp_us + 40000) return false;
-    // A new Ethernet packet alone does not prove that each CAN drive replied.
-    for (std::size_t i = 0; i < INFRABOT_ARM_AXES; ++i) {
-      if (j.feedback_count[i] == first_.joints.feedback_count[i]) return false;
-    }
-    return true;
+    return all_drives_updated(first_.joints, j);
   }
 
 private:
