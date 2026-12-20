@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 — 2026-12-20
 
 - Preserve the MCU hold across time-zero trajectories, cancellation and repeated goals. The real MIT driver uses encoder coordinates and adjusts the position target for changes in arm and tool gravity. Activation requires a stationary, verified MCU hold. The hardware trajectory controller checks every joint's path and goal errors.
 - Add an opt-in, single-use H7C bench lift. The client previews the path, requires operator confirmation and keeps a live lease. After the transfer it rechecks the scene from both the reference and the measured loaded pose to the original endpoint. Rebuild `infrabot_hardware`, `infrabot_bringup` and `infrabot_moveit_config` together.
